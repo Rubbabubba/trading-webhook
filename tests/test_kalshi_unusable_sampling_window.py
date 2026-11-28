@@ -44,6 +44,17 @@ def test_success_resets_member_and_keeps_observation_window_stable():
     fail(state,window[0]["ticker"],1033)
     assert worker.sampling_window(state,cohort,now=1034)!=window
 
+def test_fresh_inactive_market_is_skipped_until_deferral_expires():
+    state, cohort, window = setup()
+    ticker = window[0]['ticker']
+    worker.record_sampling_book_health(
+        state, ticker, usable=False, now=1020, reason='demo_market_not_active_binary')
+    assert worker.next_sampling_market(state, cohort, now=1021) == window[1]
+    assert worker.sampling_window(state, cohort, now=1021) == window
+    state.save('sampling_window_offset', 0)
+    later = worker.sampling_window(state, cohort, now=1020 + worker.SAMPLING_WINDOW_SECONDS)
+    assert later[0]['ticker'] == ticker
+
 def test_old_window_or_outside_member_cannot_abandon_new_window():
     state,cohort,window=setup()
     for m in window:fail(state,m["ticker"]);fail(state,m["ticker"],1021)

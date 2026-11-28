@@ -510,7 +510,11 @@ def sampling_window(state, cohort, *, now):
     ordered = sorted(cohort, key=lambda market: market["ticker"])
     offset = int(state.load("sampling_window_offset", 0)) % len(ordered)
     count = min(SAMPLING_WINDOW_SIZE, len(ordered))
-    selected = [ordered[(offset + index) % len(ordered)] for index in range(count)]
+    rotation = ordered[offset:] + ordered[:offset]
+    deferred = state.load("sampling_market_deferrals", {})
+    deferred = {ticker: until for ticker, until in deferred.items() if until > now}
+    available = [market for market in rotation if market["ticker"] not in deferred]
+    selected = (available + [market for market in rotation if market["ticker"] in deferred])[:count]
     next_offset = (offset + count) % len(ordered)
     window = {
         "started_at": now,
@@ -536,7 +540,8 @@ def sampling_window(state, cohort, *, now):
 def record_sampling_book_health(state, ticker, *, usable, now, reason=None):
     """Advance a wholly unusable observation window without removing its events.
 
-    Two consecutive normal lifecycle/book failures per member are required.
+    A fresh inactive-market response or two consecutive missing books defer
+    that member until the next observation window has had time to run.
     A successful validated frame resets that member. This only shortens a
     window with no usable member; it adds no requests and changes no signal,
     freshness, position handling, markout horizon or execution permission.
@@ -554,10 +559,19 @@ def record_sampling_book_health(state, ticker, *, usable, now, reason=None):
         failures[ticker] = {"consecutive": 0, "last_at": now, "reason": None}
     elif reason in {"missing_book", "demo_market_not_active_binary"}:
         previous = failures.get(ticker, {})
-        failures[ticker] = {"consecutive": min(2, previous.get("consecutive", 0) + 1),
+        consecutive = 2 if reason == "demo_market_not_active_binary" else min(2, previous.get("consecutive", 0) + 1)
+        failures[ticker] = {"consecutive": consecutive,
                             "last_at": now, "reason": reason}
     else:
         return
+    deferrals = state.load("sampling_market_deferrals", {})
+    if failures[ticker]["consecutive"] >= 2:
+        active = {key: until for key, until in deferrals.items() if until > now}
+        active[ticker] = now + SAMPLING_WINDOW_SECONDS
+        state.save("sampling_market_deferrals", dict(sorted(active.items(), key=lambda item: item[1])[-128:]))
+    elif usable and ticker in deferrals:
+        del deferrals[ticker]
+        state.save("sampling_market_deferrals", deferrals)
     if (health.get("abandoned_at") is None
             and window.get("cohort_size", 0) > len(tickers)
             and all(failures.get(t, {}).get("consecutive", 0) >= 2 for t in tickers)):
@@ -573,6 +587,9 @@ def record_sampling_book_health(state, ticker, *, usable, now, reason=None):
 
 def next_sampling_market(state, cohort, *, now):
     window = sampling_window(state, cohort, now=now)
+    deferred = state.load("sampling_market_deferrals", {})
+    probeable = [market for market in window if deferred.get(market["ticker"], 0) <= now]
+    window = probeable or window
     scan = int(state.load("sampling_window_scan", 0))
     market = window[scan % len(window)]
     state.save("sampling_window_scan", scan + 1)
