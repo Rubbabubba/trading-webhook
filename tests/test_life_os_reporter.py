@@ -19,6 +19,18 @@ class Accepted:
 
 
 class ReporterTests(unittest.TestCase):
+    def test_capacity_sample_separates_clean_cache_from_charged_ram(self):
+        from opportunity_lab.map_capacity import sample
+        with tempfile.TemporaryDirectory() as directory:
+            group = Path(directory)
+            for name, value in {'memory.current': '511', 'memory.max': '512',
+                                'memory.stat': 'inactive_file 300\nfile_dirty 7\nfile_writeback 3',
+                                'memory.pressure': 'some avg60=0.25',
+                                'memory.events': 'oom_kill 2'}.items():
+                (group / name).write_text(value)
+            self.assertEqual(sample(group)['ram'], {'used': 511, 'total': 512, 'reclaimable': 290,
+                                                    'stall_60s_bps': 25, 'oom_kills': 2})
+
     def test_reports_actual_host_revision_without_mutating_monitor_packet(self):
         packet={'worker':{'environment':'demo','production_execution_enabled':False}}
         with patch.dict('os.environ',{'RENDER_GIT_COMMIT':'a'*40,'RENDER_SERVICE_ID':'srv-dalhjqv40ujc73e2km1g'}), patch('opportunity_lab.life_os_reporter.urlopen',return_value=Accepted()) as call:
