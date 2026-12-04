@@ -340,7 +340,8 @@ def run_tick(root, db, *, read=public_get, clock=time.time, targeted=False):
                 join_broker_settlements(root, db)
             except Exception as error:
                 status['settlement_error'] = type(error).__name__
-            status['qualification'] = assess(db, now=clock())
+            status['assessed_at'] = clock()
+            status['qualification'] = assess(db, now=status['assessed_at'])
             if status['qualification']['frozen_groups']:
                 status['decision'] = 'see_group_decisions'
         status['state'] = state
