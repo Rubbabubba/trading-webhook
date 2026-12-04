@@ -1,10 +1,29 @@
 """Demo binary adapter. No production transport; no automatic retry of writes."""
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import time
 
 from .kalshi_demo_broker import DemoBroker, CREATE, check_exchange, identifier, quantity
 from .kalshi_binary_accounting import reconcile_positions
 
+
+def same_demo_settlement(retained, observed):
+    """Accept only added dollar aliases with exact equality to retained cents."""
+    additions = set(observed) - set(retained)
+    aliases = {'revenue_dollars': 'revenue', 'value_dollars': 'value'}
+    if not additions <= aliases.keys() or any(
+            field not in observed or observed[field] != value for field, value in retained.items()):
+        return False
+    for field in additions:
+        original = retained.get(aliases[field])
+        if type(original) is not int or not isinstance(observed[field], str):
+            return False
+        try:
+            dollars = Decimal(observed[field])
+            if not dollars.is_finite() or dollars != Decimal(original).scaleb(-2):
+                return False
+        except InvalidOperation:
+            return False
+    return True
 
 class BinaryDemoBroker(DemoBroker):
     def __init__(self, journal, client, *, unresolved_journals=(), quarantine_markets=None, test_inventory=None):
@@ -135,7 +154,9 @@ class BinaryDemoBroker(DemoBroker):
                 'SELECT detail FROM settlements WHERE ticker=?', (ticker,)
             ).fetchone()
             if old:
-                if json.loads(old[0]) != row:
+                retained = json.loads(old[0])
+                if retained != row and (self.journal.environment != 'demo'
+                                        or not same_demo_settlement(retained, row)):
                     raise ValueError('settlement_history_changed')
                 continue
             # Account-wide settlement history can include a market this ledger
