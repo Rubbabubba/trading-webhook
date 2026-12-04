@@ -115,6 +115,10 @@ def publish(packet: dict, *, url: str | None = None, token: str | None = None) -
         except ValueError:
             pass
     packet = dict(packet, historical_diagnostics=history, wallet_copy=copier)
+    from .kalshi_wallet_replay_evidence import export as wallet_replay
+    packet['wallet_matched_replay'] = wallet_replay('/var/data/kalshi-demo-v9', {
+        'scored': (matched_directory, matched), 'targeted': (targeted_directory, targeted),
+    })
     revision=os.getenv('RENDER_GIT_COMMIT','')
     service=os.getenv('RENDER_SERVICE_ID','')
     if re.fullmatch('[0-9a-f]{40}',revision) and service=='srv-dalhjqv40ujc73e2km1g':
@@ -122,6 +126,10 @@ def publish(packet: dict, *, url: str | None = None, token: str | None = None) -
                                      'reported_at':datetime.now(timezone.utc).isoformat()}
     from .map_capacity import sample
     body = json.dumps(dict(packet, resource_capacity=sample()), separators=(",", ":")).encode("utf-8")
+    if len(body) > 200_000:
+        packet['wallet_matched_replay'] = {'schema': 'wallet_matched_replay_v1', 'trials': {},
+                                          'unavailable': 'report_byte_limit'}
+        body = json.dumps(dict(packet, resource_capacity=sample()), separators=(",", ":")).encode("utf-8")
     if len(body) > 200_000:
         body = json.dumps(packet, separators=(",", ":")).encode("utf-8")
     if len(body) > 200_000:
