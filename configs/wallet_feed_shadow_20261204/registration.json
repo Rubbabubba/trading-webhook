@@ -1,0 +1,9 @@
+{
+  "id": "wallet_feed_shadow_20261204",
+  "environment": "demo",
+  "hypothesis": "A paired Alpaca quote may add a usable observation or a native quote timestamp after a genuine eligible wallet signal.",
+  "trigger": "Existing copier's validated direct Demo preliminary BUY quote, before the copier's subsequent processing. No order generation or strategy evaluation.",
+  "method": "Retain the original direct Demo book top and timestamp and immediately request the same ticker through Alpaca. Keep provider quote timestamps, sizes, transport times, absences, stale triggers and relay errors. Measure coverage on identical symbols. Direct REST receipt age is not exchange quote age.",
+  "controls": "Log first exclusion per supplied contract or side, bounded page exhaustion, book verification, and the unchanged final match gates. Keep this separate from the frozen trials and their order or promotion criteria.",
+  "limits": "Single outstanding queued comparison, 10 second maximum age at dispatch, one Alpaca request per observed eligible signal, 4 MiB per receipt file, 128 MiB free disk floor. No automatic reset, rollover, historical fill or cost change."
+}

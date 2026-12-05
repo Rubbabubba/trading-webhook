@@ -12,69 +12,103 @@ import time
 from . import kalshi_wallet_matched_demo as trial
 from .kalshi_wallet_monitor import DEMO, public_get, read_fee, read_quote
 from .kalshi_process_lock import acquire
+from . import kalshi_wallet_feed_shadow as shadow
 
 DIRECTORY = 'wallet-control-capture-v2-20261127'
 REGISTER = 'wallet_control_capture_v2_20261127'
 HASH = '83808bab8f0d0d99cf703b4982749b28a19c2a51451c63d7b1aaae8f9584f81e'
 pending = Queue(maxsize=1)
+dropped = 0
 
 
 def offer(client, frame):
     # No network, disk, or waiting on the copier's execution path.
+    global dropped
     try:
         pending.put_nowait((client, frame))
     except Full:
-        pass
+        dropped += 1
+    shadow.offer(client, frame)
 
 
-def shortlist(wallet, used, read, clock):
+def shortlist(wallet, used, read, clock, audit=None):
     series, _, bucket, horizon = trial.stratum(wallet)
     cursor = None
     ranked = []
+    def note(reason, market, side=''):
+        if audit is not None:
+            audit.setdefault(reason, []).append([market.get('ticker'), side])
     for _ in range(3):
         if clock() - wallet['received_at'] > trial.MAX_WINDOW:
+            if audit is not None:
+                audit['stopped_stale'] = True
             break
         params = dict(series_ticker=series, status='open', limit=200)
         if cursor:
             params['cursor'] = cursor
         page = read(DEMO + '/markets', params)[0]
+        if audit is not None:
+            audit['pages'] = audit.get('pages', 0) + 1
         for m in page['markets']:
             event = m.get('event_ticker', '')
             if m.get('market_type') != 'binary' or not event.startswith(series + '-'):
+                note('wrong_type_or_series', m)
                 continue
             parent = trial.normalized_parent(event, series)
-            if parent == wallet['parent'] or parent in used:
+            if parent == wallet['parent']:
+                note('same_parent', m)
+                continue
+            if parent in used:
+                note('used_parent', m)
                 continue
             try:
                 expiry = datetime.fromisoformat(m['expected_expiration_time'])
             except (KeyError, TypeError, ValueError):
+                note('expiration_unavailable', m)
                 continue
-            if expiry.utcoffset() is None or int((expiry.timestamp()-wallet['received_at']) // 3600) != horizon:
+            if expiry.utcoffset() is None:
+                note('expiration_unavailable', m)
+                continue
+            if int((expiry.timestamp()-wallet['received_at']) // 3600) != horizon:
+                note('outside_settlement_hour', m)
                 continue
             for side in ('yes','no'):
                 value = m.get(side + '_ask_dollars')
                 if value is None:
+                    note('ask_missing', m, side)
                     continue
                 try:
                     cents = Decimal(str(value))*100
                 except InvalidOperation:
+                    note('ask_invalid', m, side)
                     continue
-                if cents.is_finite() and 0 < cents < 100 and cents // 5 == bucket:
+                if not cents.is_finite() or not 0 < cents < 100:
+                    note('ask_invalid', m, side)
+                elif cents // 5 != bucket:
+                    note('outside_five_cent_bin', m, side)
+                else:
+                    note('shortlisted', m, side)
                     ranked.append((abs(cents-Decimal(wallet['ask_cents'])),m['ticker'],side,m))
         cursor = page.get('cursor')
         if not cursor:
             break
+    if audit is not None:
+        audit['roster_truncated'] = bool(cursor)
     return sorted(ranked,key=lambda row:row[:3])
 
 
-def sample(frame, used, read, clock):
+def sample(frame, used, read, clock, audit=None):
     market = frame['market']
     series = market['event_ticker'].split('-',1)[0]
     wallet = dict(series=series, received_at=frame['observed_at'],
                   ask_cents=str(100*Decimal(frame['ask'])),
                   parent=trial.normalized_parent(market['event_ticker'],series),
                   expected_settlement=datetime.fromisoformat(market['expected_expiration_time']).timestamp())
-    candidates = shortlist(wallet, used, read, clock)
+    if audit is not None:
+        audit['stratum'] = [str(item) for item in trial.stratum(wallet)]
+    candidates = shortlist(wallet, used, read, clock, audit)
+    if audit is not None:
+        audit['outside_top_two'] = [[ticker, side] for _, ticker, side, _ in candidates[2:]]
     for _, ticker, side, m in candidates[:2]:
         if clock()-wallet['received_at'] > trial.MAX_WINDOW:
             return None, 'stale_opportunity'
@@ -85,10 +119,17 @@ def sample(frame, used, read, clock):
             book = read_quote(mapping,DEMO,read)
             fees = read_fee(book,DEMO,read)
             quote = trial.checked_quote(book,fees,ready=clock())
-        except (KeyError, ValueError, ArithmeticError):
+        except (KeyError, ValueError, ArithmeticError) as error:
+            if audit is not None:
+                reason = str(error) if type(error) is ValueError else type(error).__name__
+                audit.setdefault('book_or_fee_rejected', []).append([ticker, side, reason[:80]])
             continue
         if trial.stratum(quote)==trial.stratum(wallet):
+            if audit is not None:
+                audit['verified_book'] = [ticker, side]
             return dict(quote,frame=book,fee_basis=fees), 'book_verified'
+        if audit is not None:
+            audit.setdefault('book_changed_stratum', []).append([ticker, side])
     return None, 'no_verified_book' if candidates else 'no_reference_in_roster'
 
 
@@ -129,12 +170,19 @@ def run(root):
             if not available(path) or db.execute('SELECT 1 FROM attempts WHERE client=?',(client,)).fetchone():
                 continue
             used = {p for p, in db.execute("SELECT json_extract(detail,'$.control.parent') FROM pairs")}
+            audit = {'signal': shadow.identity(client), 'ticker': frame.get('ticker'),
+                     'observed_at': frame.get('observed_at'), 'queue_drops': dropped}
             try:
-                quote, reason = sample(frame,used,public_get,time.time)
+                quote, reason = sample(frame,used,public_get,time.time,audit)
             except Exception as error:
                 quote, reason = None, type(error).__name__
             db.execute('INSERT OR IGNORE INTO attempts VALUES(?,?,?)',
                        (client,reason,json.dumps(quote,sort_keys=True) if quote else None))
+            try:
+                if not shadow.record(root, 'roster-filters', dict(audit, result=reason)):
+                    print('Wallet roster shadow evidence capacity reached', flush=True)
+            except (OSError, ValueError, TypeError):
+                print('Wallet roster shadow evidence write failed', flush=True)
 
 
 def supervise(root):

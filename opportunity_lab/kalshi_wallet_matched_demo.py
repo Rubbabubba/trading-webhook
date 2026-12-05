@@ -64,15 +64,28 @@ def stratum(quote):
             int(duration // 3600))
 
 
-def matching_quote(wallet, candidates, used):
+def matching_quote(wallet, candidates, used, audit=None):
     wanted = stratum(wallet)
     ready = wallet['decision_at']
-    eligible = [
-        q for q in candidates
-        if q['parent'] not in used and q['parent'] != wallet['parent']
-        and stratum(q) == wanted and q['received_at'] <= q['ready_at'] <= ready
-        and abs(q['received_at'] - wallet['received_at']) <= MAX_WINDOW
-    ]
+    eligible = []
+    for q in candidates:
+        if q['parent'] in used:
+            reason = 'used_parent'
+        elif q['parent'] == wallet['parent']:
+            reason = 'same_parent'
+        elif stratum(q) != wanted:
+            actual = stratum(q)
+            reason = [name for i, name in enumerate(('series', 'utc_date', 'ask_bin', 'settlement_hour'))
+                      if actual[i] != wanted[i]]
+        elif not q['received_at'] <= q['ready_at'] <= ready:
+            reason = 'quote_unavailable_at_decision'
+        elif abs(q['received_at'] - wallet['received_at']) > MAX_WINDOW:
+            reason = 'outside_receipt_window'
+        else:
+            eligible.append(q)
+            reason = 'eligible'
+        if audit is not None:
+            audit.append([q['ticker'], q['side'], reason])
     return min(eligible, key=lambda q: (abs(q['received_at'] - wallet['received_at']),
                                         q['ticker'], q['side']), default=None)
 
@@ -170,6 +183,7 @@ def collect_pairs(root, db, *, targeted=False):
                 continue
             result = dict(state='missing_execution_evidence', baseline_state=row[2],
                           submitted_quote_at=frame.get('observed_at'))
+            audit = [] if targeted else None
             try:
                 basis = frame['fee_basis']
                 ready = datetime.fromisoformat(basis['metadata_fetched_at']).timestamp()
@@ -186,7 +200,7 @@ def collect_pairs(root, db, *, targeted=False):
                         'SELECT detail FROM attempts WHERE client=? AND detail IS NOT NULL',(client,))]
                 used = {r[0] for r in db.execute("SELECT json_extract(detail,'$.control.parent') FROM pairs "
                                                 "WHERE json_type(detail,'$.control')='object'")}
-                reference = matching_quote(wallet, controls, used)
+                reference = matching_quote(wallet, controls, used, audit)
                 if targeted and reference is None:
                     attempt = db.execute('SELECT reason FROM attempts WHERE client=?',(client,)).fetchone()
                     result['control_miss'] = ('verified_book_outside_final_match' if controls else
@@ -198,6 +212,16 @@ def collect_pairs(root, db, *, targeted=False):
             except (KeyError, TypeError, ValueError, ArithmeticError) as error:
                 result['reason'] = type(error).__name__
             save_pair(db, rowid, client, result)
+            if targeted:
+                from . import kalshi_wallet_feed_shadow as shadow
+                try:
+                    shadow.record(root, 'final-match', {
+                        'signal': shadow.identity(client), 'ticker': frame.get('ticker'),
+                        'result': result['state'], 'reason': result.get('control_miss', result.get('reason')),
+                        'filters': audit,
+                    })
+                except (OSError, ValueError, TypeError):
+                    print('Wallet final-match evidence write failed', flush=True)
 
 
 def save_pair(db, rowid, client, result):

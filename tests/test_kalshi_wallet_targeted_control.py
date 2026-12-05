@@ -20,8 +20,14 @@ def test_targeted_roster_uses_correct_series_horizon_parent_and_price_across_pag
         assert params.get('cursor') == (None if len(pages)==2 else 'next')
         return (pages.pop(0),)
     wallet = dict(series='KXNBAGAME',parent='NBA:OWN',ask_cents='52',received_at=now,expected_settlement=now+8000)
-    rows=capture.shortlist(wallet,{'NBA:USED'},read,lambda:now)
+    audit = {}
+    rows=capture.shortlist(wallet,{'NBA:USED'},read,lambda:now,audit)
     assert [r[:3] for r in rows] == [(Decimal(1),'KXNBAGAME-GOOD-A','yes')]
+    assert audit['same_parent'] == [['KXNBAGAME-OWN-A','']]
+    assert audit['used_parent'] == [['KXNBAGAME-USED-A','']]
+    assert audit['outside_settlement_hour'] == [['KXNBAGAME-LATE-A','']]
+    assert ['KXNBAGAME-WRONGPRICE-A','yes'] in audit['outside_five_cent_bin']
+    assert audit['pages'] == 2 and audit['roster_truncated'] is False
 
 
 def test_low_space_creates_no_trial_and_sends_no_requests(tmp_path):
