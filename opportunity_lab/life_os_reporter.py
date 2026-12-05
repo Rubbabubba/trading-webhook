@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import threading
 import time
 import re
@@ -124,6 +125,11 @@ def publish(packet: dict, *, url: str | None = None, token: str | None = None) -
         packet['wallet_feed_shadow'] = wallet_feed_shadow('/var/data/kalshi-demo-v9')
     except (OSError, ValueError, TypeError, KeyError):
         packet['wallet_feed_shadow'] = {'state': 'archive_unavailable'}
+    from .kalshi_wallet_net_shadow import summarize as wallet_net_shadow
+    try:
+        packet['wallet_feed_shadow']['net_experiment'] = wallet_net_shadow('/var/data/kalshi-demo-v9')
+    except (OSError, ValueError, TypeError, KeyError, ArithmeticError, sqlite3.Error):
+        packet['wallet_feed_shadow']['net_experiment'] = {'state': 'archive_unavailable'}
     revision=os.getenv('RENDER_GIT_COMMIT','')
     service=os.getenv('RENDER_SERVICE_ID','')
     if re.fullmatch('[0-9a-f]{40}',revision) and service=='srv-dalhjqv40ujc73e2km1g':

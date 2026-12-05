@@ -91,10 +91,12 @@ def export(root, trials):
         try:
             entry = evidence(Path(root) / directory / 'quotes.sqlite3', status)
             raw = compact(entry).encode()
-            if len(raw) > 45000:
+            if len(raw) > 131072:
                 raise ValueError('replay_byte_limit')
-            packet['trials'][label] = dict(sha256=hashlib.sha256(raw).hexdigest(),
-                gzip_base64=b64encode(gzip.compress(raw, mtime=0)).decode('ascii'))
+            encoded = b64encode(gzip.compress(raw, mtime=0)).decode('ascii')
+            if len(encoded) > 60000:
+                raise ValueError('replay_byte_limit')
+            packet['trials'][label] = dict(sha256=hashlib.sha256(raw).hexdigest(), gzip_base64=encoded)
         except (OSError, sqlite3.Error, ValueError, TypeError, KeyError) as error:
             reason = str(error)
             packet['trials'][label] = {'unavailable': reason if reason in
