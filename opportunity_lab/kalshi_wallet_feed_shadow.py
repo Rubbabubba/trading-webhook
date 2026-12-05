@@ -99,3 +99,42 @@ def run(root):
                 print('Wallet quote shadow evidence capacity reached', flush=True)
         except (OSError, ValueError, TypeError, KeyError) as error:
             print('Wallet quote shadow capture failed: ' + type(error).__name__, flush=True)
+
+
+def retained_tail(path):
+    try:
+        with path.open('rb') as stream:
+            stream.seek(0, os.SEEK_END)
+            size = stream.tell()
+            stream.seek(max(0, size - 98304))
+            lines = stream.read(98304).splitlines()
+    except FileNotFoundError:
+        return []
+    # The first record can be partial when the read starts in the middle.
+    return [json.loads(row) for row in lines[bool(size > 98304):][-8:]]
+
+
+def summary(root):
+    folder = Path(root) / DIRECTORY
+    pairs = retained_tail(folder / 'paired-quotes.jsonl')
+    filters = {r['signal']: r for r in retained_tail(folder / 'roster-filters.jsonl')}
+    matches = {r['signal']: r for r in retained_tail(folder / 'final-match.jsonl')}
+    observations = []
+    for pair in pairs[-4:]:
+        ticker = pair['ticker']
+        roster = filters.get(pair['signal'], {})
+        match = matches.get(pair['signal'], {})
+        quote = (pair.get('alpaca') or {}).get('quotes', {}).get(ticker)
+        observations.append({
+            'signal': pair['signal'], 'ticker': ticker, 'state': pair['state'],
+            'started_at': pair['started_at'], 'finished_at': pair['finished_at'],
+            'kalshi_demo': pair['kalshi_demo'], 'alpaca_quote': quote,
+            'roster': {'pages': roster.get('pages'), 'truncated': roster.get('roster_truncated'),
+                       'exclusions': {k: len(v) for k, v in roster.items()
+                                      if isinstance(v, list) and k not in ('stratum',)},
+                       'result': roster.get('result')},
+            'match': {k: match[k] for k in ('result', 'reason', 'filters') if k in match},
+        })
+    return {'schema': 'wallet_feed_shadow_v1', 'scope': 'demo_quote_observation',
+            'state': 'observed' if observations else 'awaiting_eligible_signal',
+            'observations': observations}
