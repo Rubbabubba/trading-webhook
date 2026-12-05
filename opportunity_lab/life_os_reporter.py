@@ -119,6 +119,11 @@ def publish(packet: dict, *, url: str | None = None, token: str | None = None) -
     packet['wallet_matched_replay'] = wallet_replay('/var/data/kalshi-demo-v9', {
         'scored': (matched_directory, matched), 'targeted': (targeted_directory, targeted),
     })
+    from .kalshi_wallet_feed_shadow import summary as wallet_feed_shadow
+    try:
+        packet['wallet_feed_shadow'] = wallet_feed_shadow('/var/data/kalshi-demo-v9')
+    except (OSError, ValueError, TypeError, KeyError):
+        packet['wallet_feed_shadow'] = {'state': 'archive_unavailable'}
     revision=os.getenv('RENDER_GIT_COMMIT','')
     service=os.getenv('RENDER_SERVICE_ID','')
     if re.fullmatch('[0-9a-f]{40}',revision) and service=='srv-dalhjqv40ujc73e2km1g':
