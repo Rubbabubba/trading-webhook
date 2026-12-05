@@ -1,0 +1,16 @@
+{
+  "id": "kalshi_wallet_net_shadow_v1_20261205",
+  "first_quote_utc": "2026-12-05T20:00:00Z",
+  "last_quote_utc_exclusive": "2026-12-12T20:00:00Z",
+  "receipt_cutoff_utc": "2026-12-14T20:00:00Z",
+  "entry_hypothesis": "A 2-cent maximum all-in deterioration relative to the source trade improves net P&L per baseline opportunity after costs.",
+  "entry_rule": "At the recorded one-contract Demo ask, retain the baseline opportunity only if rounded-up ask cents plus the series fee and 1-cent execution stress is at most 2 cents above the same-side source trade. Identical actual fills and exits for retained trades; skips contribute zero.",
+  "exit_hypothesis": "A verified owned-wallet sale at the contemporaneous executable bid improves returns relative to holding the identical filled contract through settlement.",
+  "exit_rule": "Compare the first attributable owned-wallet sell attempt with a validated one-contract executable Demo bid, fee basis and authenticated full fill against actual payout. Both arms use the same real entry cost; missing or unfilled exits are reported separately.",
+  "maximum_entries": 100,
+  "minimum_parent_events": 20,
+  "minimum_entry_utc_days": 3,
+  "stress_cents_per_executed_leg": [1, 2],
+  "decision": "At the fixed receipt cutoff reject complete cohorts without positive absolute and incremental parent-cluster lower bounds at z=3.5 at both stresses. Incomplete or undersized cohorts are insufficient. Positive results are shadow evidence only.",
+  "authority": "Read existing retained Demo ledgers only. No new market requests, schedule, orders, cap changes, or live authority."
+}
