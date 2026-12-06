@@ -1,0 +1,17 @@
+{
+  "id": "kalshi_wallet_freshness_shadow_v1_20261206",
+  "first_quote_utc": "2026-12-07T00:00:00Z",
+  "last_quote_utc_exclusive": "2026-12-14T00:00:00Z",
+  "receipt_cutoff_utc": "2026-12-16T00:00:00Z",
+  "entry_hypothesis": "Skipping Demo copy opportunities quoted more than 30 seconds after the original wallet trade improves after-cost net on the same opportunities.",
+  "entry_rule": "Retain if the original source trade timestamp is at most 30 seconds before the retained executable Kalshi buy quote. Use identical authenticated Demo fills and exits. Score skipped completed outcomes as zero. Retain missing, unresolved and unfilled outcomes.",
+  "maximum_entries": 100,
+  "minimum_parent_events": 20,
+  "minimum_entry_utc_days": 3,
+  "stress_cents_per_executed_leg": [
+    1,
+    2
+  ],
+  "decision": "At the cutoff require positive absolute and incremental event-cluster lower bounds at z=3.5 at both cost stresses. Incomplete or undersized cohorts are insufficient. No first-live authority.",
+  "authority": "Read retained Demo ledgers only. No orders, market requests, risk changes or scoring changes to existing experiments."
+}
