@@ -16,6 +16,8 @@ from .kalshi_wallet_profitability import fee
 
 ID = 'kalshi_wallet_net_shadow_v1_20261205'
 HASH = '89436c22e4f4dbab6131fb02838ad0f077a6dc5239673d56b7b0bce2a6d162e1'
+FRESHNESS_ID = 'kalshi_wallet_freshness_shadow_v1_20261206'
+FRESHNESS_HASH = '9e6641342a439df72b142492a94c104d9d46ce1641f25eeb85adeefa2eb1423c'
 
 
 def finite(value, minimum, maximum):
@@ -101,18 +103,29 @@ def decision(groups, days, stopped, incomplete):
     return 'shadow_evidence_pass'
 
 
-def summarize(root, *, now=None):
+def retain_entry(trade, wallet, *, freshness):
+    if freshness:
+        lag = Decimal(str(wallet['received_at'])) - Decimal(str(trade['timestamp']))
+        return Decimal(0) <= lag <= Decimal(30)
+    src = 100 * finite(trade['price'],Decimal('.0001'),Decimal('.9999'))
+    ask = finite(wallet['ask_cents'],1,99).to_integral_value(rounding=ROUND_CEILING)
+    charge = finite(wallet['fee_cents'],0,100)
+    return ask + charge + 1 - src <= 2
+
+
+def summarize(root, *, now=None, freshness=False):
     from .kalshi_wallet_targeted_control import DIRECTORY
 
     now = time.time() if now is None else now
-    path = Path(__file__).resolve().parents[1] / 'configs' / ID / 'registration.json'
+    experiment, expected_hash = (FRESHNESS_ID, FRESHNESS_HASH) if freshness else (ID, HASH)
+    path = Path(__file__).resolve().parents[1] / 'configs' / experiment / 'registration.json'
     raw = path.read_bytes().replace(b'\r\n', b'\n')
-    if hashlib.sha256(raw).hexdigest() != HASH:
+    if hashlib.sha256(raw).hexdigest() != expected_hash:
         raise ValueError('shadow_registration_changed')
     protocol = json.loads(raw)
     start, end, cutoff = [datetime.fromisoformat(protocol[k]).timestamp() for k in
                           ('first_quote_utc','last_quote_utc_exclusive','receipt_cutoff_utc')]
-    report = dict(registration=ID, registration_sha256=HASH, orders_enabled=False,
+    report = dict(registration=experiment, registration_sha256=expected_hash, orders_enabled=False,
                   first_quote_utc=protocol['first_quote_utc'], cutoff_utc=protocol['receipt_cutoff_utc'])
     if now < start:
         return dict(report, state='awaiting_start')
@@ -145,10 +158,7 @@ def summarize(root, *, now=None):
                 trade = json.loads(source[1])
                 if not trade['timestamp'] <= trade['observed_at'] <= wallet['received_at'] <= wallet['ready_at']:
                     raise ValueError('noncausal_entry')
-                src = 100 * finite(trade['price'],Decimal('.0001'),Decimal('.9999'))
-                ask = finite(wallet['ask_cents'],1,99).to_integral_value(rounding=ROUND_CEILING)
-                charge = finite(wallet['fee_cents'],0,100)
-                keep = ask + charge + 1 - src <= 2
+                keep = retain_entry(trade, wallet, freshness=freshness)
                 quote_day = datetime.fromtimestamp(wallet['received_at'],timezone.utc).date().isoformat()
                 if pair['baseline_state'] in ('ioc_no_fill','quarantined_zero_fill'):
                     entry['unfilled'] += 1
@@ -165,7 +175,7 @@ def summarize(root, *, now=None):
                 sale_state, sale = sell_comparison(journal,signals,wallet,trade,ident,settled,cutoff)
                 exits[sale_state] += 1
                 parent = wallet['parent']
-                if sale:
+                if sale and not freshness:
                     hold, modeled_sell, actual_sell = sale
                     actual_exit_delta += actual_sell-hold
                     exit_days.add(quote_day)
@@ -201,13 +211,15 @@ def summarize(root, *, now=None):
                 for s,parents in buckets.items()}
 
     no_exit = {'complete','no_owned_wallet_sell_attempt'}
-    return dict(report, state='closed' if stopped else 'collecting', capacity_exceeded=overflow,
-                considered=min(len(rows),100),
-                entry=dict(counts=dict(entry), independent_events=len(groups[1]), days=len(days),
-                           decision=decision(groups,days,stopped,overflow or entry['unresolved']),
-                           stress=totals(groups)),
-                exit=dict(counts=dict(exits), independent_events=len(exit_groups[1]), days=len(exit_days),
-                          actual_sale_vs_settlement_delta_cents=str(actual_exit_delta),
-                          decision=decision(exit_groups,exit_days,stopped,overflow or
-                                            entry['unresolved'] or any(k not in no_exit for k in exits)),
-                          stress=totals(exit_groups)))
+    report.update(state='closed' if stopped else 'collecting', capacity_exceeded=overflow,
+                  considered=min(len(rows),100),
+                  entry=dict(counts=dict(entry), independent_events=len(groups[1]), days=len(days),
+                             decision=decision(groups,days,stopped,overflow or entry['unresolved']),
+                             stress=totals(groups)))
+    if not freshness:
+        report['exit'] = dict(counts=dict(exits), independent_events=len(exit_groups[1]), days=len(exit_days),
+                              actual_sale_vs_settlement_delta_cents=str(actual_exit_delta),
+                              decision=decision(exit_groups,exit_days,stopped,overflow or
+                                                entry['unresolved'] or any(k not in no_exit for k in exits)),
+                              stress=totals(exit_groups))
+    return report

@@ -130,6 +130,11 @@ def publish(packet: dict, *, url: str | None = None, token: str | None = None) -
         packet['wallet_feed_shadow']['net_experiment'] = wallet_net_shadow('/var/data/kalshi-demo-v9')
     except (OSError, ValueError, TypeError, KeyError, ArithmeticError, sqlite3.Error):
         packet['wallet_feed_shadow']['net_experiment'] = {'state': 'archive_unavailable'}
+    try:
+        packet['wallet_feed_shadow']['freshness_experiment'] = wallet_net_shadow(
+            '/var/data/kalshi-demo-v9', freshness=True)
+    except (OSError, ValueError, TypeError, KeyError, ArithmeticError, sqlite3.Error):
+        packet['wallet_feed_shadow']['freshness_experiment'] = {'state': 'archive_unavailable'}
     revision=os.getenv('RENDER_GIT_COMMIT','')
     service=os.getenv('RENDER_SERVICE_ID','')
     if re.fullmatch('[0-9a-f]{40}',revision) and service=='srv-dalhjqv40ujc73e2km1g':
