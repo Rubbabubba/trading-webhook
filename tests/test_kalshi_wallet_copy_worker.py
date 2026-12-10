@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 import json
 import sqlite3
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -10,6 +11,28 @@ from opportunity_lab.kalshi_binary_broker import BinaryDemoBroker
 from opportunity_lab.kalshi_demo_test_inventory import DemoTestInventory
 from test_kalshi_binary_journal import Exchange, quote, snapshot
 from opportunity_lab.kalshi_binary_journal import BinaryJournal
+
+
+def test_startup_preserves_external_demo_close_without_requiring_a_wallet_signal():
+    cid = 'external-client-id'
+    close = dict(payload={'client_order_id': cid}, state='terminal', filled=1, broker_id='close-order',
+                 intent={'order_mode': 'external_broker_close', 'action': 'sell'})
+    with sqlite3.connect(':memory:', isolation_level=None) as db:
+        db.executescript('CREATE TABLE uncertain_quarantine(id TEXT); '
+                         'CREATE TABLE broker_evidence(client_id TEXT, detail TEXT);')
+        evidence = dict(origin='external_broker_close', order=dict(status='executed',
+                        client_order_id=cid, order_id=close['broker_id']))
+        db.execute('INSERT INTO broker_evidence VALUES(?,?)', (cid, json.dumps(evidence)))
+        journal = SimpleNamespace(db=db, environment='demo', records=lambda: [close],
+                                  accounting=lambda: {'positions': {}})
+        worker = copy.WalletCopy(None, db, SimpleNamespace(journal=journal))
+        worker.recover()
+        assert worker.startup_recovered is True
+        assert db.execute('SELECT count(*) FROM signals').fetchone() == (0,)
+        evidence['origin'] = 'unknown'
+        db.execute('UPDATE broker_evidence SET detail=?', (json.dumps(evidence),))
+        with pytest.raises(ValueError, match='invalid_external_demo_close'):
+            worker.recover()
 
 
 @pytest.mark.parametrize("outcome,side,source,expected", [

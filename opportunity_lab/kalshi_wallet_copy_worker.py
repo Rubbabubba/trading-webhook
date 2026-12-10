@@ -256,6 +256,20 @@ class WalletCopy:
                 self.record_quarantined_signal(client_id)
         for record in self.journal.records():
             client_id = record["payload"]["client_order_id"]
+            if record.get('intent', {}).get('order_mode') == 'external_broker_close':
+                row = self.journal.db.execute('SELECT detail FROM broker_evidence WHERE client_id=?',
+                                              (client_id,)).fetchone()
+                detail = json.loads(row[0]) if row else {}
+                order = detail.get('order') or {}
+                if (self.journal.environment != 'demo' or record['state'] != 'terminal'
+                        or record['intent']['action'] != 'sell' or not record['filled']
+                        or detail.get('origin') != 'external_broker_close'
+                        or order.get('status') != 'executed' or order.get('client_order_id') != client_id
+                        or order.get('order_id') != record['broker_id']):
+                    raise ValueError('invalid_external_demo_close')
+                # The close remains in portfolio accounting. Its broker client
+                # ID did not come from a wallet signal and cannot update one.
+                continue
             if record["state"] == "terminal" and self.startup_recovered:
                 continue
             if record["state"] == "reserved":
