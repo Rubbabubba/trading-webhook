@@ -102,9 +102,17 @@ def publish(packet: dict, *, url: str | None = None, token: str | None = None) -
     from .kalshi_wallet_matched_demo import (
         DIRECTORY as matched_directory, REGISTRATION_SHA256 as matched_hash, read_status,
     )
-    from .kalshi_wallet_targeted_control import DIRECTORY as targeted_directory, HASH as targeted_hash
-    targeted_path = Path('/var/data/kalshi-demo-v9') / targeted_directory / 'status.json'
-    targeted = read_status(targeted_path)
+    from .kalshi_wallet_targeted_control import DIRECTORY as targeted_original, HASH as targeted_hash
+    from .kalshi_wallet_targeted_control import SUCCESSOR as targeted_successor
+    root = Path('/var/data/kalshi-demo-v9')
+    targeted_directory = targeted_original
+    targeted_path = root / targeted_original / 'status.json'
+    successor_path = root / targeted_successor / 'status.json'
+    targeted = read_status(successor_path)
+    if targeted is not None and targeted.get('registration_sha256') == targeted_hash:
+        targeted_directory, targeted_path = targeted_successor, successor_path
+    else:
+        targeted = read_status(targeted_path)
     if targeted is not None and targeted.get('registration_sha256') == targeted_hash:
         copier['targeted_demo'] = targeted
     matched = read_status(Path('/var/data/kalshi-demo-v9') / matched_directory / 'status.json')

@@ -15,6 +15,7 @@ from .kalshi_process_lock import acquire
 from . import kalshi_wallet_feed_shadow as shadow
 
 DIRECTORY = 'wallet-control-capture-v2-20261127'
+SUCCESSOR = 'wallet-control-capture-v2-20261127-continuation-20261210'
 REGISTER = 'wallet_control_capture_v2_20261127'
 HASH = '83808bab8f0d0d99cf703b4982749b28a19c2a51451c63d7b1aaae8f9584f81e'
 pending = Queue(maxsize=1)
@@ -138,28 +139,53 @@ def available(path):
             path.stat().st_size < trial.MAX_BYTES - 1024*1024)
 
 
+def capture_directory(root):
+    """Preserve the terminal archive and admit one prospective continuation."""
+    previous = Path(root) / DIRECTORY / 'quotes.sqlite3'
+    if previous.is_file():
+        with closing(trial.read_only(previous)) as db:
+            if db.execute("SELECT 1 FROM cursors WHERE name='capacity_stop'").fetchone():
+                return SUCCESSOR
+    return DIRECTORY
+
+
 def run(root):
     registration = Path(__file__).resolve().parents[1]/'configs'/REGISTER/'registration.json'
     if hashlib.sha256(registration.read_bytes().replace(b'\r\n',b'\n')).hexdigest()!=HASH:
         raise ValueError('registration_changed')
     root = Path(root)
-    archive = root/DIRECTORY
+    directory = capture_directory(root)
+    archive = root/directory
     path = archive/'quotes.sqlite3'
     if not path.exists() and shutil.disk_usage(root).free < trial.FREE_FLOOR + trial.MAX_BYTES:
         return
+    previous_parents = frozenset()
+    if directory == SUCCESSOR:
+        with closing(trial.read_only(root / DIRECTORY / 'quotes.sqlite3')) as previous:
+            previous_parents = frozenset(parent for (parent,) in previous.execute(
+                "SELECT json_extract(detail,'$.control.parent') FROM pairs "
+                "WHERE json_type(detail,'$.control')='object'"))
     archive.mkdir(exist_ok=True)
     with acquire(archive/'worker.lock'), closing(trial.open_archive(archive)) as db:
         db.execute('CREATE TABLE IF NOT EXISTS attempts(client TEXT PRIMARY KEY, reason TEXT, detail TEXT)')
         if not db.execute("SELECT 1 FROM cursors WHERE name='submit_quotes'").fetchone():
             with closing(trial.read_only(root/'ranked-wallet-copy-v1'/'journal.sqlite3')) as journal:
+                if journal.execute('SELECT environment FROM journal_scope').fetchone() != ('demo',):
+                    raise ValueError('demo_journal_required')
                 high = journal.execute('SELECT coalesce(max(rowid),0) FROM submission_quotes').fetchone()[0]
-            db.execute("INSERT INTO cursors VALUES('submit_quotes',?)",(high,))
+            db.execute('BEGIN')
+            db.executemany('INSERT INTO cursors VALUES(?,?)',
+                           [('submit_quotes', high), ('collection_started_at', time.time()),
+                            ('first_submission_cursor', high)])
+            db.execute('COMMIT')
+        admitted = db.execute("SELECT value FROM cursors WHERE name='collection_started_at'").fetchone()
         if db.execute("SELECT 1 FROM cursors WHERE name='capacity_stop'").fetchone():
             return
         next_tick = 0
         while True:
             if time.monotonic() >= next_tick or not available(path):
-                status = trial.run_tick(root,db,targeted=True)
+                status = trial.run_tick(root, db, targeted=True, targeted_directory=directory,
+                                        previous_parents=previous_parents)
                 if status['state']=='capacity_stop':
                     return
                 next_tick = time.monotonic()+30
@@ -167,9 +193,12 @@ def run(root):
                 client, frame = pending.get(timeout=max(0,next_tick-time.monotonic()))
             except Empty:
                 continue
+            if admitted and frame['observed_at'] < admitted[0]:
+                continue
             if not available(path) or db.execute('SELECT 1 FROM attempts WHERE client=?',(client,)).fetchone():
                 continue
-            used = {p for p, in db.execute("SELECT json_extract(detail,'$.control.parent') FROM pairs")}
+            used = previous_parents.union(
+                p for p, in db.execute("SELECT json_extract(detail,'$.control.parent') FROM pairs"))
             audit = {'signal': shadow.identity(client), 'ticker': frame.get('ticker'),
                      'observed_at': frame.get('observed_at'), 'queue_drops': dropped}
             try:

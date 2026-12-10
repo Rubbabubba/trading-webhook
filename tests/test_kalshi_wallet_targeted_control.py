@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
+import sqlite3
 from unittest.mock import patch
 
 from opportunity_lab import kalshi_wallet_targeted_control as capture
@@ -41,3 +42,38 @@ def test_registration_bytes_and_new_archive_are_distinct():
     p=Path(capture.__file__).resolve().parents[1]/'configs'/capture.REGISTER/'registration.json'
     assert sha256(p.read_bytes().replace(b'\r\n',b'\n')).hexdigest()==capture.HASH
     assert capture.DIRECTORY!=capture.trial.DIRECTORY
+
+
+def test_terminal_archive_requires_full_reserve_and_is_never_reopened(tmp_path):
+    original = tmp_path / capture.DIRECTORY
+    original.mkdir()
+    db = capture.trial.open_archive(original)
+    db.execute("INSERT INTO cursors VALUES('capacity_stop',1)")
+    db.execute("INSERT INTO cursors VALUES('submit_quotes',5)")
+    db.close()
+    source = original / 'quotes.sqlite3'
+    frozen_digest = sha256(source.read_bytes()).digest()
+
+    total_required = capture.trial.FREE_FLOOR + capture.trial.MAX_BYTES
+    with patch.object(capture.shutil, 'disk_usage') as usage:
+        usage.return_value.free = total_required - 1
+        capture.run(tmp_path)
+    assert not (tmp_path / capture.SUCCESSOR).exists()
+
+    wallet = tmp_path / 'ranked-wallet-copy-v1'
+    wallet.mkdir()
+    journal = sqlite3.connect(wallet / 'journal.sqlite3')
+    journal.execute('CREATE TABLE journal_scope (environment TEXT)')
+    journal.execute("INSERT INTO journal_scope VALUES ('demo')")
+    journal.execute('CREATE TABLE submission_quotes (detail TEXT)')
+    journal.execute("INSERT INTO submission_quotes (rowid,detail) VALUES (7,'{}')")
+    journal.commit()
+    journal.close()
+    with (patch.object(capture.shutil, 'disk_usage') as usage,
+          patch.object(capture.trial, 'run_tick', return_value={'state': 'capacity_stop'}) as tick):
+        usage.return_value.free = total_required
+        capture.run(tmp_path)
+    assert tick.call_args.kwargs['targeted_directory'] == capture.SUCCESSOR
+    assert sha256(source.read_bytes()).digest() == frozen_digest
+    with sqlite3.connect(tmp_path / capture.SUCCESSOR / 'quotes.sqlite3') as db:
+        assert dict(db.execute('SELECT name,value FROM cursors'))['first_submission_cursor'] == 7

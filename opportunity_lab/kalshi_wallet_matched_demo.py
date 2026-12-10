@@ -165,7 +165,7 @@ def read_only(path):
     return sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True)
 
 
-def collect_pairs(root, db, *, targeted=False):
+def collect_pairs(root, db, *, targeted=False, previous_parents=frozenset()):
     copier = Path(root) / 'ranked-wallet-copy-v1'
     cursor = db.execute("SELECT value FROM cursors WHERE name='submit_quotes'").fetchone()
     with (closing(read_only(copier / 'journal.sqlite3')) as journal,
@@ -204,8 +204,9 @@ def collect_pairs(root, db, *, targeted=False):
                 if targeted:
                     controls = [json.loads(raw) for raw, in db.execute(
                         'SELECT detail FROM attempts WHERE client=? AND detail IS NOT NULL',(client,))]
-                used = {r[0] for r in db.execute("SELECT json_extract(detail,'$.control.parent') FROM pairs "
-                                                "WHERE json_type(detail,'$.control')='object'")}
+                used = previous_parents.union(
+                    r[0] for r in db.execute("SELECT json_extract(detail,'$.control.parent') FROM pairs "
+                                             "WHERE json_type(detail,'$.control')='object'"))
                 reference = matching_quote(wallet, controls, used, audit)
                 if targeted and reference is None:
                     attempt = db.execute('SELECT reason FROM attempts WHERE client=?',(client,)).fetchone()
@@ -338,12 +339,15 @@ def first_matched_receipt(db):
     return proof
 
 
-def run_tick(root, db, *, read=public_get, clock=time.time, targeted=False):
+def run_tick(root, db, *, read=public_get, clock=time.time, targeted=False, targeted_directory=None,
+             previous_parents=frozenset()):
     now = clock()
     archive = Path(root) / DIRECTORY
     if targeted:
-        from .kalshi_wallet_targeted_control import DIRECTORY as target_directory, HASH
-        archive = Path(root) / target_directory
+        from .kalshi_wallet_targeted_control import DIRECTORY as target_directory, HASH, SUCCESSOR
+        if targeted_directory not in (None, target_directory, SUCCESSOR):
+            raise ValueError('unregistered_targeted_directory')
+        archive = Path(root) / (targeted_directory or target_directory)
     status = dict(schema='wallet_matched_demo_v1', at=now, environment='demo',
                   state='awaiting_start', decision='awaiting_eligible_training',
                   registration_sha256=HASH if targeted else REGISTRATION_SHA256)
@@ -364,7 +368,7 @@ def run_tick(root, db, *, read=public_get, clock=time.time, targeted=False):
                                (json.dumps(quote, sort_keys=True), slot))
                 except Exception as error:
                     status['capture_error'] = type(error).__name__
-            collect_pairs(root, db,targeted=targeted)
+            collect_pairs(root, db, targeted=targeted, previous_parents=previous_parents)
             try:
                 observe_settlement(db, read=read, clock=clock)
                 join_broker_settlements(root, db)
