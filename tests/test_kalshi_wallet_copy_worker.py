@@ -290,3 +290,19 @@ class SharedDemoInventoryQuantityTests(TestCase):
             self.assertEqual(json.loads(json.dumps(inventory.positions)), {'BASE': -2})
             inventory.reconcile({'positions': {}}, [{'ticker': 'BASE', 'position_fp': '-2'}])
             opened.assert_not_called()
+
+def test_wallet_rank_tie_preserves_four_distinct_leaders_and_requires_identical_pnl():
+    from opportunity_lab.kalshi_wallet_copy_worker import ranked_wallets
+    import pytest
+    rows = [{"user_id": "0x" + str(i)*40, "rank": rank, "pnl": pnl}
+            for i, (rank, pnl) in enumerate(((1, "40"), (2, "25"), (3, "12"), (3, "12.00")), 1)]
+    def read(url, params):
+        assert params["limit"] == 4
+        return [{"data": rows}]
+    assert ranked_wallets(read) == [r["user_id"] for r in rows]
+    rows[-1]["pnl"] = "11.99"
+    with pytest.raises(ValueError, match="invalid_wallet_leaderboard"):
+        ranked_wallets(read)
+    rows[-1].update(rank=2, pnl="12")
+    with pytest.raises(ValueError, match="invalid_wallet_leaderboard"):
+        ranked_wallets(read)

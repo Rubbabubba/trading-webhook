@@ -98,9 +98,18 @@ def ranked_wallets(read):
                                   "order_by": "PNL", "limit": 4})[0]
         rows = page["data"]
         cohort = [row["user_id"].lower() for row in rows]
-        if ([int(row["rank"]) for row in rows] != [1, 2, 3, 4]
-                or len(set(cohort)) != 4 or any(not WALLET.fullmatch(w) for w in cohort)):
+        if len(cohort) != 4 or len(set(cohort)) != 4 or any(not WALLET.fullmatch(w) for w in cohort):
             raise ValueError("invalid_wallet_leaderboard")
+        previous_rank = None
+        for index, row in enumerate(rows, 1):
+            rank = int(row["rank"])
+            if rank != index:
+                previous_pnl = Decimal(str(rows[index - 2].get("pnl", "NaN"))) if index > 1 else Decimal("NaN")
+                pnl = Decimal(str(row.get("pnl", "NaN")))
+                if rank != previous_rank or not (pnl.is_finite() and previous_pnl.is_finite()
+                                                  and pnl == previous_pnl):
+                    raise ValueError("invalid_wallet_leaderboard")
+            previous_rank = rank
         wallets.extend(cohort)
     return list(dict.fromkeys(wallets))
 
