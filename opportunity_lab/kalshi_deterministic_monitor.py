@@ -592,7 +592,11 @@ def faults(status, *, now):
     comparison = stream.get('formula_comparison') or {}
     source_time_limit = (stream.get('storage_stop_reason') == 'lifetime_time_cap'
                          and stream.get('new_source_inputs_active') is not True)
-    comparison_time_limit = comparison.get('stop_reason') == 'admission_time_cap'
+    comparison_time_limit = (comparison.get('stop_reason') == 'admission_time_cap'
+                             or (source_time_limit
+                                 and stream.get('state') == 'capacity_stop'
+                                 and comparison.get('execution_enabled') is False
+                                 and comparison.get('stop_reason') == 'lifetime_time_cap'))
     if (stream.get('state') in ('initialization_fault', 'source_or_transport_fault')
             or stream.get('state') == 'capacity_stop' and not source_time_limit):
         result.append('demo_stream_source_fault')
@@ -603,7 +607,8 @@ def faults(status, *, now):
     outcomes = stream.get('comparison_outcomes') or {}
     if outcomes.get('state')=='storage_or_runner_fault':
         result.append('demo_stream_outcome_runner_fault')
-    if outcomes.get('missed',0)>0:
+    retained_outcomes = comparison.get('outcome_coverage') or {}
+    if outcomes.get('missed', 0) > 0 or retained_outcomes.get('missed', 0) > 0:
         result.append('demo_stream_missing_outcomes')
     shadow = evidence.get("v10_shadow", {})
     if shadow.get("strategy_id") != EXPECTED_V10:

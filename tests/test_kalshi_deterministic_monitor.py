@@ -200,6 +200,25 @@ def test_frozen_stream_time_limits_keep_missing_outcomes_visible():
     assert 'demo_stream_formula_fault' in packet['health']['faults']
 
 
+def test_frozen_source_lifetime_cap_propagated_to_formula_keeps_retained_miss_visible():
+    status = healthy()
+    comparison = {'state': 'capacity_stop', 'stop_reason': 'lifetime_time_cap',
+                  'execution_enabled': False, 'outcome_coverage': {'missed': 1}}
+    stream = {'state': 'capacity_stop', 'storage_stop_reason': 'lifetime_time_cap',
+              'new_source_inputs_active': False, 'formula_comparison': comparison}
+    status['evidence']['demo_stream_source'] = stream
+    packet, _, _ = check(status, {}, REGISTRATION, now=1790013601,
+                         v12_registration=V12_REGISTRATION)
+    assert 'demo_stream_formula_fault' not in packet['health']['faults']
+    assert 'demo_stream_missing_outcomes' in packet['health']['faults']
+    for change in ({'new_source_inputs_active': True}, {'comparison_error_class': 'OSError'},
+                   {'storage_stop_reason': 'sqlite_page_cap'}):
+        status['evidence']['demo_stream_source'] = {**stream, **change}
+        packet, _, _ = check(status, {}, REGISTRATION, now=1790013601,
+                             v12_registration=V12_REGISTRATION)
+        assert 'demo_stream_formula_fault' in packet['health']['faults']
+
+
 def test_compact_packet_reports_completed_market_discovery():
     status = healthy()
     status["evidence"]["market_discovery"] = {
