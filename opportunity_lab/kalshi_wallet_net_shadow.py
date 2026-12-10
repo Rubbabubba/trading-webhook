@@ -1,6 +1,6 @@
 """Read-only, prospective audit of Demo copy economics."""
 from collections import Counter, defaultdict
-from contextlib import closing
+from contextlib import ExitStack, closing
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 import hashlib
@@ -113,8 +113,26 @@ def retain_entry(trade, wallet, *, freshness):
     return ask + charge + 1 - src <= 2
 
 
+def capture_gap(archives, journal, signals, start, end):
+    """Keep submissions skipped by a prospective restart visible to the gate."""
+    missing = 0
+    for previous, successor in zip(archives, archives[1:]):
+        stopped_at = previous.execute("SELECT value FROM cursors WHERE name='submit_quotes'").fetchone()
+        resumed_at = successor.execute("SELECT value FROM cursors WHERE name='first_submission_cursor'").fetchone()
+        if not stopped_at or not resumed_at or resumed_at < stopped_at:
+            raise ValueError('invalid_capture_transition')
+        rows = journal.execute("""SELECT client_id FROM submission_quotes
+          WHERE rowid>? AND rowid<=? AND json_extract(detail,'$.observed_at')>=?
+          AND json_extract(detail,'$.observed_at')<?""", (*stopped_at, *resumed_at, start, end))
+        for (client,) in rows:
+            source = signals.execute('SELECT side FROM signals WHERE id=?', (signal_key(client),)).fetchone()
+            if source != ('SELL',):
+                missing += 1
+    return missing
+
+
 def summarize(root, *, now=None, freshness=False):
-    from .kalshi_wallet_targeted_control import DIRECTORY
+    from .kalshi_wallet_targeted_control import DIRECTORY, SUCCESSOR
 
     now = time.time() if now is None else now
     experiment, expected_hash = (FRESHNESS_ID, FRESHNESS_HASH) if freshness else (ID, HASH)
@@ -136,18 +154,31 @@ def summarize(root, *, now=None, freshness=False):
     groups = {s: defaultdict(lambda: [Decimal(0),Decimal(0)]) for s in (1,2)}
     exit_groups = {s: defaultdict(lambda: [Decimal(0),Decimal(0)]) for s in (1,2)}
     actual_exit_delta = Decimal(0)
-    with (closing(read_only(root / DIRECTORY / 'quotes.sqlite3')) as trial,
-          closing(read_only(copy / 'journal.sqlite3')) as journal,
-          closing(read_only(copy / 'signals.sqlite3')) as signals):
+    with ExitStack() as stack:
+        journal = stack.enter_context(closing(read_only(copy / 'journal.sqlite3')))
+        signals = stack.enter_context(closing(read_only(copy / 'signals.sqlite3')))
+        archives = [stack.enter_context(closing(read_only(root / DIRECTORY / 'quotes.sqlite3')))]
+        successor = root / SUCCESSOR / 'quotes.sqlite3'
+        if successor.is_file():
+            next_archive = stack.enter_context(closing(read_only(successor)))
+            if next_archive.execute("SELECT 1 FROM cursors WHERE name='first_submission_cursor'").fetchone():
+                archives.append(next_archive)
         if journal.execute('SELECT environment FROM journal_scope').fetchone() != ('demo',):
             raise ValueError('demo_journal_required')
-        for db in (trial,journal,signals):
+        for db in (*archives, journal, signals):
             db.execute('BEGIN')
-        rows = trial.execute("""SELECT id,detail FROM pairs
-          WHERE json_extract(detail,'$.submitted_quote_at')>=?
-            AND json_extract(detail,'$.submitted_quote_at')<?
-          ORDER BY json_extract(detail,'$.submitted_quote_at'),id LIMIT 101""",(start,end)).fetchall()
-        for ident, body in rows[:100]:
+        gap = capture_gap(archives, journal, signals, start, end)
+        rows = []
+        for trial in archives:
+            for at, ident, body in trial.execute("""SELECT json_extract(detail,'$.submitted_quote_at'),id,detail
+              FROM pairs WHERE json_extract(detail,'$.submitted_quote_at')>=?
+                AND json_extract(detail,'$.submitted_quote_at')<?
+              ORDER BY 1,id LIMIT 101""", (start, end)):
+                rows.append((at, ident, body, trial))
+        rows.sort(key=lambda row: row[:2])
+        if len({row[1] for row in rows}) != len(rows):
+            raise ValueError('overlapping_capture_archives')
+        for _, ident, body, trial in rows[:100]:
             try:
                 pair = json.loads(body)
                 wallet = pair['wallet']
@@ -214,12 +245,14 @@ def summarize(root, *, now=None, freshness=False):
     report.update(state='closed' if stopped else 'collecting', capacity_exceeded=overflow,
                   considered=min(len(rows),100),
                   entry=dict(counts=dict(entry), independent_events=len(groups[1]), days=len(days),
-                             decision=decision(groups,days,stopped,overflow or entry['unresolved']),
+                             decision=decision(groups,days,stopped,overflow or gap or entry['unresolved']),
                              stress=totals(groups)))
+    if gap:
+        report['capture_gap_submissions'] = gap
     if not freshness:
         report['exit'] = dict(counts=dict(exits), independent_events=len(exit_groups[1]), days=len(exit_days),
                               actual_sale_vs_settlement_delta_cents=str(actual_exit_delta),
                               decision=decision(exit_groups,exit_days,stopped,overflow or
-                                                entry['unresolved'] or any(k not in no_exit for k in exits)),
+                                                gap or entry['unresolved'] or any(k not in no_exit for k in exits)),
                               stress=totals(exit_groups))
     return report

@@ -1,8 +1,10 @@
 from datetime import datetime
 from decimal import Decimal
 from collections import defaultdict
+from contextlib import closing
+import sqlite3
 
-from opportunity_lab.kalshi_wallet_net_shadow import cash, decision, retain_entry, summarize
+from opportunity_lab.kalshi_wallet_net_shadow import capture_gap, cash, decision, retain_entry, summarize
 
 
 def test_shadow_will_not_read_archive_before_registration(tmp_path):
@@ -43,3 +45,21 @@ def test_freshness_boundary_uses_source_not_poll_time_or_price():
     assert retain_entry(trade, wallet, freshness=True)
     assert not retain_entry(trade, wallet, freshness=False)
     assert not retain_entry(trade, {**wallet, 'received_at': 130.000001}, freshness=True)
+
+
+def test_capture_gap_counts_only_in_window_non_sell_receipts():
+    with (closing(sqlite3.connect(':memory:')) as original,
+          closing(sqlite3.connect(':memory:')) as successor,
+          closing(sqlite3.connect(':memory:')) as journal,
+          closing(sqlite3.connect(':memory:')) as signals):
+        for db in (original, successor):
+            db.execute('CREATE TABLE cursors (name TEXT, value INTEGER)')
+        original.execute("INSERT INTO cursors VALUES ('submit_quotes',1)")
+        successor.execute("INSERT INTO cursors VALUES ('first_submission_cursor',4)")
+        journal.execute('CREATE TABLE submission_quotes (client_id TEXT, detail TEXT)')
+        signals.execute('CREATE TABLE signals (id TEXT, side TEXT)')
+        for rowid, key, at in ((1,'a',10), (2,'b',10), (3,'c',10), (4,'d',30), (5,'e',10)):
+            journal.execute('INSERT INTO submission_quotes VALUES (?,?)',
+                            ('wallet-copy-' + key*64, '{"observed_at":' + str(at) + '}'))
+            signals.execute('INSERT INTO signals VALUES (?,?)', (key*64, 'SELL' if rowid == 3 else 'BUY'))
+        assert capture_gap([original, successor], journal, signals, 10, 20) == 1
