@@ -25,7 +25,7 @@ PAGE_SIZE = 30
 REGISTRATION_SHA256 = '190e08a59e30227ec4f76ed841e7729f0b9335e9f63d1328116005c05bc7ab43'
 
 
-def read_status(path, *, now=None):
+def read_status(path, *, now=None, archived_registration=None):
     try:
         with Path(path).open('rb') as stream:
             data = stream.read(4097)
@@ -33,10 +33,16 @@ def read_status(path, *, now=None):
             return None
         status = json.loads(data)
         age = (time.time() if now is None else now) - status['at']
-        if (status['schema'] != 'wallet_matched_demo_v1' or status['environment'] != 'demo'
-                or not 0 <= age <= 180):
+        if status['schema'] != 'wallet_matched_demo_v1' or status['environment'] != 'demo':
             return None
-        return status
+        if 0 <= age <= 180:
+            return status
+        if (180 < age < float('inf') and archived_registration
+                and status.get('registration_sha256') == archived_registration
+                and status.get('state') == 'capacity_stop'
+                and status.get('decision') == 'insufficient_evidence'):
+            return status
+        return None
     except (OSError, ValueError, TypeError, KeyError):
         return None
 
