@@ -113,17 +113,25 @@ def retain_entry(trade, wallet, *, freshness):
     return ask + charge + 1 - src <= 2
 
 
-def capture_gap(archives, journal, signals, start, end):
+def capture_gap(archives, journal, signals, start, end, *, closed=False):
     """Keep submissions skipped by a prospective restart visible to the gate."""
-    missing = 0
+    ranges = []
     for previous, successor in zip(archives, archives[1:]):
         stopped_at = previous.execute("SELECT value FROM cursors WHERE name='submit_quotes'").fetchone()
         resumed_at = successor.execute("SELECT value FROM cursors WHERE name='first_submission_cursor'").fetchone()
         if not stopped_at or not resumed_at or resumed_at < stopped_at:
             raise ValueError('invalid_capture_transition')
+        ranges.append((*stopped_at, *resumed_at))
+    newest = archives[-1]
+    if closed or newest.execute("SELECT 1 FROM cursors WHERE name='capacity_stop'").fetchone():
+        last = newest.execute("SELECT value FROM cursors WHERE name='submit_quotes'").fetchone()
+        high = journal.execute('SELECT coalesce(max(rowid),0) FROM submission_quotes').fetchone()[0]
+        ranges.append(((last or (0,))[0], high))
+    missing = 0
+    for low, high in ranges:
         rows = journal.execute("""SELECT client_id FROM submission_quotes
           WHERE rowid>? AND rowid<=? AND json_extract(detail,'$.observed_at')>=?
-          AND json_extract(detail,'$.observed_at')<?""", (*stopped_at, *resumed_at, start, end))
+          AND json_extract(detail,'$.observed_at')<?""", (low, high, start, end))
         for (client,) in rows:
             source = signals.execute('SELECT side FROM signals WHERE id=?', (signal_key(client),)).fetchone()
             if source != ('SELL',):
@@ -167,7 +175,7 @@ def summarize(root, *, now=None, freshness=False):
             raise ValueError('demo_journal_required')
         for db in (*archives, journal, signals):
             db.execute('BEGIN')
-        gap = capture_gap(archives, journal, signals, start, end)
+        gap = capture_gap(archives, journal, signals, start, end, closed=now >= cutoff)
         rows = []
         for trial in archives:
             for at, ident, body in trial.execute("""SELECT json_extract(detail,'$.submitted_quote_at'),id,detail

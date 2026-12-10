@@ -56,6 +56,7 @@ def test_capture_gap_counts_only_in_window_non_sell_receipts():
             db.execute('CREATE TABLE cursors (name TEXT, value INTEGER)')
         original.execute("INSERT INTO cursors VALUES ('submit_quotes',1)")
         successor.execute("INSERT INTO cursors VALUES ('first_submission_cursor',4)")
+        successor.execute("INSERT INTO cursors VALUES ('submit_quotes',4)")
         journal.execute('CREATE TABLE submission_quotes (client_id TEXT, detail TEXT)')
         signals.execute('CREATE TABLE signals (id TEXT, side TEXT)')
         for rowid, key, at in ((1,'a',10), (2,'b',10), (3,'c',10), (4,'d',30), (5,'e',10)):
@@ -63,3 +64,4 @@ def test_capture_gap_counts_only_in_window_non_sell_receipts():
                             ('wallet-copy-' + key*64, '{"observed_at":' + str(at) + '}'))
             signals.execute('INSERT INTO signals VALUES (?,?)', (key*64, 'SELL' if rowid == 3 else 'BUY'))
         assert capture_gap([original, successor], journal, signals, 10, 20) == 1
+        assert capture_gap([original, successor], journal, signals, 10, 20, closed=True) == 2
