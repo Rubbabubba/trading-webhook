@@ -97,6 +97,14 @@ def export(root, trials):
             if len(encoded) > 60000:
                 raise ValueError('replay_byte_limit')
             packet['trials'][label] = dict(sha256=hashlib.sha256(raw).hexdigest(), gzip_base64=encoded)
+            if status['state'] == 'capacity_stop' and status['decision'] == 'insufficient_evidence':
+                # A frozen archive keeps its original observation time. The
+                # transport heartbeat is tracked independently by Life OS.
+                packet['trials'][label]['terminal_status'] = {
+                    key: status[key] for key in ('state', 'at', 'registration_sha256',
+                        'decision', 'pairs', 'settlements', 'pending_settlements',
+                        'final_decisions', 'first_matched_receipt') if key in status
+                }
         except (OSError, sqlite3.Error, ValueError, TypeError, KeyError) as error:
             reason = str(error)
             packet['trials'][label] = {'unavailable': reason if reason in
