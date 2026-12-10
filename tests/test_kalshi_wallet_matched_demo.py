@@ -82,6 +82,26 @@ def test_awaiting_start_has_no_market_calls(tmp_path):
     db.close()
 
 
+def test_reporter_can_replay_only_the_registered_terminal_archive(tmp_path):
+    path = tmp_path / 'status.json'
+    terminal = {
+        'schema': 'wallet_matched_demo_v1', 'environment': 'demo',
+        'at': matched.FIRST, 'registration_sha256': matched.REGISTRATION_SHA256,
+        'state': 'capacity_stop', 'decision': 'insufficient_evidence',
+    }
+    path.write_text(json.dumps(terminal))
+    assert matched.read_status(path, now=matched.FIRST + 200) is None
+    assert matched.read_status(path, now=matched.FIRST - 1,
+                               archived_registration=matched.REGISTRATION_SHA256) is None
+    assert matched.read_status(path, now=matched.FIRST + 200,
+                               archived_registration='wrong') is None
+    assert matched.read_status(path, now=matched.FIRST + 200,
+                               archived_registration=matched.REGISTRATION_SHA256) == terminal
+    path.write_text(json.dumps(dict(terminal, state='running')))
+    assert matched.read_status(path, now=matched.FIRST + 200,
+                               archived_registration=matched.REGISTRATION_SHA256) is None
+
+
 def test_first_receipt_joins_only_valid_settlements_for_its_exact_tickers(tmp_path):
     now = matched.FIRST + 100
     db = matched.open_archive(tmp_path)

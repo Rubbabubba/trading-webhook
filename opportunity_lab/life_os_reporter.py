@@ -99,9 +99,12 @@ def publish(packet: dict, *, url: str | None = None, token: str | None = None) -
     observation = read_cap_shadow(Path('/var/data/kalshi-demo-v9') / cap_shadow / 'status.json')
     if observation is not None:
         copier['cap_shadow'] = observation
-    from .kalshi_wallet_matched_demo import read_status, DIRECTORY as matched_directory
+    from .kalshi_wallet_matched_demo import (
+        DIRECTORY as matched_directory, REGISTRATION_SHA256 as matched_hash, read_status,
+    )
     from .kalshi_wallet_targeted_control import DIRECTORY as targeted_directory, HASH as targeted_hash
-    targeted = read_status(Path('/var/data/kalshi-demo-v9') / targeted_directory / 'status.json')
+    targeted_path = Path('/var/data/kalshi-demo-v9') / targeted_directory / 'status.json'
+    targeted = read_status(targeted_path)
     if targeted is not None and targeted.get('registration_sha256') == targeted_hash:
         copier['targeted_demo'] = targeted
     matched = read_status(Path('/var/data/kalshi-demo-v9') / matched_directory / 'status.json')
@@ -117,8 +120,10 @@ def publish(packet: dict, *, url: str | None = None, token: str | None = None) -
             pass
     packet = dict(packet, historical_diagnostics=history, wallet_copy=copier)
     from .kalshi_wallet_replay_evidence import export as wallet_replay
+    matched_path = Path('/var/data/kalshi-demo-v9') / matched_directory / 'status.json'
     packet['wallet_matched_replay'] = wallet_replay('/var/data/kalshi-demo-v9', {
-        'scored': (matched_directory, matched), 'targeted': (targeted_directory, targeted),
+        'scored': (matched_directory, read_status(matched_path, archived_registration=matched_hash)),
+        'targeted': (targeted_directory, read_status(targeted_path, archived_registration=targeted_hash)),
     })
     from .kalshi_wallet_feed_shadow import summary as wallet_feed_shadow
     try:
