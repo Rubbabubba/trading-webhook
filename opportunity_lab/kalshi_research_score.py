@@ -249,12 +249,40 @@ def report(root,now):
     if registration['version']!=VERSION or registration['rules']!=RULES:
         raise ValueError('registration_changed')
     start=registration['start']
+    from .kalshi_independent import report as portfolios
+    result=portfolios(root,start,now)
+    storage=load(root/'hermes-storage.json')
+    selected=load(root/'wallet-profitability-v2'/'status.json')
+    try:
+        extra=diagnostics(root,start,now,storage,selected)
+    except Exception as exc:
+        logging.exception('Demo diagnostics unavailable')
+        extra=dict(faults=['demo_diagnostics_'+type(exc).__name__])
+    faults=extra['faults']
+    if result['quote_feed']['rejected'].get('current'):
+        faults.append('invalid_quote_evidence')
+    if selected.get('state')!='observed' or selected.get('errors'):
+        faults.append('signal_collection')
+    collection=selected.get('collection',{})
+    if not 0<=time.time()-collection.get('at',0)<=180 or not collection.get('polled_wallets'):
+        faults.append('independent_feed_stalled')
+    result['quote_feed'].update(collection=collection,
+                                signal_totals=selected.get('observation_state_counts_lifetime',{}),
+                                status='evaluating' if result['quote_feed']['candidates'] else 'waiting_for_executable_quote',
+                                errors=selected.get('errors',[])[:8])
+    if faults:
+        for item in result['strategy_screen'].values():
+            item['qualified']=False
+            item['reasons'].append('research_health')
+    return dict(ENV,kind='status',at=time.time(),version=result['forward_policy']['version'],
+                storage=storage,copy_registered=start,**result,**extra)
+
+
+def diagnostics(root,start,now,storage,selected):
     rows,unlinked,rejected=ledger(root)
     blocked=missed(root)
     errors=outcomes(root,rows+blocked,now)
-    screen={}
-    tests,wallets=evaluate(rows,start,screen=screen,now=now)
-    storage=load(root/'hermes-storage.json')
+    tests,wallets=evaluate(rows,start)
     status=load(root/'ranked-wallet-copy-v1'/'status.json')
     life=status.get('lifecycle') or {}
     faults=[]
@@ -278,16 +306,9 @@ def report(root,now):
     recovered=load(root/'hermes-settlements.json')
     if now-recovered.get('at',0)>600:
         faults.append('legacy_settlements')
-    selected=load(root/'wallet-profitability-v2'/'status.json')
     if not selected or now-ts(selected['at'])>300:
         faults.append('wallet_research')
-    for item in screen.values():
-        if faults:
-            item['qualified']=False
-            item['reasons'].append('research_health')
-    return dict(ENV,kind='status',at=time.time(),version=VERSION,registered=start,
-                forward_policy=POLICY,strategy_screen=screen,
-                tests=tests,wallets=wallets,windows=windows,storage=storage,faults=faults,
+    return dict(copy_baseline=tests['A'],wallets=wallets,windows=windows,faults=faults,
                 prior_trials=recovered,unlinked_sales=unlinked[-20:],rejected_counts=rejected,
                 outcome_lookups=dict(errors),blocked_quotes=metrics(blocked,start),
                 separate_slot_simulations=capacity_tests(rows,blocked,start),

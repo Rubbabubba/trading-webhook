@@ -16,6 +16,38 @@ from .kalshi_shadow_storage import require_research_space, ShadowDiskReserveReac
 DIRECTORY = 'wallet-profitability-v2'
 
 
+def research_reader():
+    """Keep one cycle's static event definitions. Never cache prices or fees."""
+    from .kalshi_wallet_sports import SOURCE
+    from .kalshi_wallet_monitor import public_get
+    from .kalshi_account_monitor import NoRedirect
+    from urllib.request import build_opener, Request
+    from urllib.parse import urlencode
+    definitions={}
+    def read(url,params=None):
+        if url!=SOURCE or not params or set(params)!={'slug'}:
+            return public_get(url,params)
+        slug=params['slug']
+        if slug not in definitions:
+            sent=time.time()
+            request=Request(SOURCE+'?'+urlencode(params),headers={'Accept':'application/json','Cache-Control':'no-cache'})
+            with build_opener(NoRedirect()).open(request,timeout=3) as response:
+                raw=response.read(8000001)
+                if len(raw)>8000000:
+                    raise ValueError('sports_metadata_too_large')
+                events=json.loads(raw)
+            fields=('conditionId','gameStartTime','outcomes','clobTokenIds','sportsMarketType',
+                    'description','line','question')
+            reduced=[dict(slug=e['slug'],title=e['title'],markets=[
+                {k:m[k] for k in fields if k in m} for m in e['markets']]) for e in events if e['slug']==slug]
+            if len(definitions)>=3:
+                definitions.pop(next(iter(definitions)))
+            definitions[slug]=(reduced,sent,time.time(),None,None)
+        return definitions[slug]
+    read.reset=definitions.clear
+    return read
+
+
 def fee(price, multiplier):
     p=Decimal(price)/100; m=Decimal(str(multiplier))
     if not m.is_finite() or not 0<=m<=10 or not 0<=p<=1:raise ValueError('invalid_research_fee')
@@ -24,9 +56,8 @@ def fee(price, multiplier):
 
 class Research:
     def __init__(self,root,*,read=None,clock=time.time):
-        from .kalshi_wallet_monitor import public_get
         require_research_space(root)
-        self.read=read or public_get;self.clock=clock
+        self.read=read or research_reader();self.clock=clock
         self.root=Path(root)/DIRECTORY;self.root.mkdir(parents=True,exist_ok=True)
         self.db=sqlite3.connect(self.root/'research.sqlite3',isolation_level=None)
         self.db.executescript('''CREATE TABLE IF NOT EXISTS protocol(id INTEGER PRIMARY KEY,hash TEXT,started REAL);
@@ -274,6 +305,8 @@ class Research:
         from .kalshi_wallet_copy_worker import error_code
         require_research_space(self.root)
         errors=[];started=time.monotonic()
+        if hasattr(self.read,'reset'):
+            self.read.reset()
         self.stage_metrics = {}
         processed_states = Counter()
         collected_states = Counter()
@@ -303,11 +336,11 @@ class Research:
         self.db.execute("UPDATE observations SET state='late' WHERE state='observed' AND json_extract(detail,'$.timestamp')<?",(self.clock()-90,))
         groups={}
         for wallet in sorted(set(wallets)|owners):
-            pending=self.db.execute("SELECT id,detail FROM observations WHERE state='observed' AND wallet=? ORDER BY json_extract(detail,'$.timestamp'),json_extract(detail,'$.side'),rowid LIMIT 2",(wallet,)).fetchall()
+            pending=self.db.execute("SELECT id,detail FROM observations WHERE state='observed' AND wallet=? ORDER BY json_extract(detail,'$.timestamp'),json_extract(detail,'$.side'),rowid LIMIT 24",(wallet,)).fetchall()
             if pending:groups[wallet]=pending
         names=list(groups);offset=(int(self.clock())//30*12)%len(names) if names else 0
         names=names[offset:]+names[:offset];fair=[]
-        for _ in range(2):
+        for _ in range(24):
             for wallet in names:
                 if groups[wallet]:fair.append(groups[wallet].pop(0))
         deadline=self.clock()+20;processed=0
