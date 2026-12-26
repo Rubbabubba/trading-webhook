@@ -80,6 +80,62 @@ class Capture:
             self.current=None
 
 
+def cold_receipt(path):
+    return path.with_name(path.name+'.verified.json')
+
+
+def retire_copy(path,summary,post=None):
+    # Only finished research copies qualify. No open journal, positions or
+    # mutable research source can use this cleanup path.
+    import hashlib,os
+    if not (path.name.startswith('hermes-settlement-') and path.suffix=='.db'
+            and summary.get('pending')==0 and summary.get('resolved',0)>0):
+        raise ValueError('unsealed_research')
+    def check():
+        if path.is_symlink() or any(Path(str(path)+s).exists() for s in ('-journal','-wal','-shm')):
+            raise ValueError('active_research')
+        st=path.stat()
+        return st.st_ino,st.st_size,st.st_mtime_ns
+    before=check()
+    with closing(read_only(path)) as db:
+        if db.execute('PRAGMA quick_check').fetchone()!=('ok',):
+            raise ValueError('corrupt_research')
+    upload=post or archive
+    pages=[]
+    digest=hashlib.sha256()
+    with path.open('rb') as src:
+        while chunk:=src.read(128*1024):
+            digest.update(chunk)
+            pages.append(upload(chunk))
+    manifest=dict(file=path.name,pages=pages,sha256=digest.hexdigest(),size=before[1],summary=summary)
+    key=upload(json.dumps(manifest,sort_keys=True).encode())
+    if check()!=before:
+        raise ValueError('changed_research')
+    dest=cold_receipt(path)
+    save(dest,dict(manifest,receipt=key))
+    with dest.open('rb') as stored:
+        os.fsync(stored.fileno())
+    directory=os.open(str(path.parent),os.O_RDONLY)
+    try:
+        os.fsync(directory)
+        if load(dest).get('receipt')!=key or check()!=before:
+            raise ValueError('changed_research')
+        path.unlink()
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def cleanup(root):
+    from .kalshi_wallet_targeted_control import DIRECTORY,SUCCESSOR
+    from .kalshi_wallet_matched_demo import DIRECTORY as MATCHED
+    for name in (MATCHED,DIRECTORY,SUCCESSOR):
+        path=root/('hermes-settlement-'+name+'.db')
+        result=load(root/'hermes-settlements.json').get('trials',{}).get(name,{})
+        if path.exists() and result.get('pending')==0 and result.get('resolved',0)>0:
+            retire_copy(path,result)
+
+
 def collect_old(root):
     """Recover delayed settlement receipts in copies, never thaw a finished study."""
     from . import kalshi_wallet_matched_demo as trial
@@ -90,6 +146,10 @@ def collect_old(root):
         if not path.exists():
             continue
         target=root/('hermes-settlement-'+source+'.db')
+        if not target.exists() and cold_receipt(target).exists():
+            evidence=load(cold_receipt(target))
+            result[source]=dict(evidence['summary'],receipt=evidence['receipt'])
+            continue
         if not target.exists():
             if shutil.disk_usage(root).free<FLOOR+path.stat().st_size+8*MB:
                 raise ValueError('settlement_reserve')
@@ -162,6 +222,11 @@ def sweep(root):
             results=collect_old(root)
             save(root/'hermes-settlements.json',dict(at=time.time(),trials=results))
             seal_one(root)
+            if not (root/'hermes-cleanup.json').exists():
+                cleanup(root)
+                if results and all(
+                        'receipt' in value for value in results.values()):
+                    save(root/'hermes-cleanup.json',dict(at=time.time()))
         except Exception as exc:
             logging.warning('Kalshi settlement sweep: %s',type(exc).__name__)
         time.sleep(75)

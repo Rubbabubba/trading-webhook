@@ -86,3 +86,56 @@ def test_archived_failures_cannot_reenter_discovery(tmp_path):
         admit(db,now,{w:dict(coverage_gaps=1) for w in wallets[1:]})
         report=summary(db,now)
         assert report['total_wallets']==1 and report['archived_wallets']==104
+
+
+def test_growth_ignores_restore_but_handles_recent_pressure():
+    m=storage.MB
+    samples=[[i*300,(480-i)*m] for i in range(13)]
+    samples[0][1]+=100*m
+    assert storage.growth(samples)==288*m
+    assert storage.growth(samples[:4]) is None
+    assert storage.growth(samples+[[i*300,(468-3*(i-12))*m] for i in range(13,20)])==864*m
+
+
+def test_no_cleanup_without_complete_archive(tmp_path):
+    import os
+    path=tmp_path/'hermes-settlement-closed.db'
+    with closing(sqlite3.connect(path)) as db:
+        db.execute('create table test(id)')
+    before=path.read_bytes()
+    def broken(data):
+        raise ValueError('upload')
+    with pytest.raises(ValueError,match='unsealed'):
+        windows.retire_copy(path,dict(pending=1,resolved=4),broken)
+    with pytest.raises(ValueError,match='upload'):
+        windows.retire_copy(path,dict(pending=0,resolved=4),broken)
+    assert path.read_bytes()==before
+    if os.name=='posix':
+        stored={}
+        def upload(data):
+            key=hashlib.sha256(data).hexdigest()
+            stored[key]=data
+            return key
+        windows.retire_copy(path,dict(pending=0,resolved=4),upload)
+        receipt=storage.load(windows.cold_receipt(path))
+        assert not path.exists()
+        assert b''.join(stored[k] for k in json.loads(stored[receipt['receipt']])['pages'])==before
+
+
+def test_physical_reclaim_and_future_incremental(tmp_path):
+    from opportunity_lab.kalshi_wallet_profitability import Research
+    path=tmp_path/storage.TABLES['observations'][0]
+    with closing(Research(tmp_path).db) as db:
+        db.execute('INSERT INTO decisions VALUES(1,zeroblob(6000000))')
+        db.execute('DELETE FROM decisions')
+        db.execute('INSERT INTO decisions VALUES(2,?)',('important',))
+    size=path.stat().st_size
+    storage.compact_research(tmp_path)
+    assert path.stat().st_size<size
+    with closing(sqlite3.connect(path,isolation_level=None)) as db:
+        assert db.execute('SELECT detail FROM decisions').fetchone()==('important',)
+        db.execute('INSERT INTO decisions VALUES(3,zeroblob(6000000))')
+        db.execute('DELETE FROM decisions WHERE at=3')
+    size=path.stat().st_size
+    storage.trim(tmp_path)
+    assert path.stat().st_size<size

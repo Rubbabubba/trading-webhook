@@ -42,6 +42,12 @@ def research_sleeves_supervisor(root):
 
 def wallet_research_supervisor(root):
     from .kalshi_wallet_profitability import run
+    from .kalshi_research_storage import compact_research,maintain,save
+    try:
+        compact_research(root)
+    except Exception as exc:
+        save(root/'hermes-compaction.json',dict(at=time.time(),error=type(exc).__name__))
+    threading.Thread(target=maintain,args=(root,),daemon=True).start()
     while True:
         try:run(root)
         except Exception as e:
@@ -75,10 +81,10 @@ def run(data_root, cycles=None):
     root = Path(data_root).resolve()
     root.mkdir(parents=True, exist_ok=True)
     if cycles is None:
-        from .kalshi_research_storage import maintain
+        from .kalshi_research_storage import offload
         from .kalshi_research_windows import sweep
         from .kalshi_research_score import supervise
-        for research_task in (maintain,sweep,supervise):
+        for research_task in (sweep,supervise,offload):
             threading.Thread(target=research_task,args=(root,),daemon=True).start()
         threading.Thread(target=sports_supervisor, args=(root,), daemon=True).start()
         threading.Thread(target=research_sleeves_supervisor, args=(root,), daemon=True).start()
