@@ -11,6 +11,8 @@ COLUMNS=['wallet','state','observations','modeled_entries','last_poll_age_second
 
 
 def begin(db,now):
+    from .kalshi_research_storage import schema
+    schema(db)
     db.executescript('''CREATE TABLE IF NOT EXISTS wallet_pool_audit_start(id INTEGER PRIMARY KEY,at REAL);
       CREATE TABLE IF NOT EXISTS wallet_pool_changes(
       at REAL,wallet TEXT,previous_state TEXT,state TEXT,reason TEXT,
@@ -32,7 +34,7 @@ def changed(db,before,now,reason):
 def snapshot(db,scores,now):
     begin(db,now)
     current=list(db.execute("SELECT p.wallet,p.state,p.last_polled,p.active_since,p.cooldown_until,"
-        "(SELECT count(*) FROM observations o WHERE o.wallet=p.wallet),"
+        "(SELECT count(*) FROM observations o WHERE o.wallet=p.wallet)+(SELECT coalesce(sum(n),0) FROM hermes_totals WHERE source='observations' AND owner=p.wallet),"
         "(SELECT count(*) FROM trades t WHERE t.wallet=p.wallet) "
         "FROM wallet_pool p WHERE p.state!='archived' ORDER BY p.wallet"))
     rows=[]
@@ -54,7 +56,7 @@ def snapshot(db,scores,now):
         'columns':COLUMNS,'state_codes':STATES,
         'total_rows':len(rows),'shown_rows':len(rows),'complete':True,'rows_csv':stream.getvalue(),
         'retained_score_rows':db.execute('SELECT count(*) FROM wallet_pool_scores').fetchone()[0],
-        'retained_decision_packets':db.execute('SELECT count(*) FROM decisions').fetchone()[0],
+        'retained_decision_packets':db.execute("SELECT count(*)+(SELECT coalesce(sum(n),0) FROM hermes_totals WHERE source='decisions') FROM decisions").fetchone()[0],
         'observed_state_changes':db.execute("SELECT count(*) FROM wallet_pool_changes WHERE reason!='initial_observation_only'").fetchone()[0],
         'recent_state_changes':changes,'use':'Operational audit only; live selection still uses full fresh scorecards and independent owner authority.'}
 

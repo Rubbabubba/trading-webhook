@@ -11,11 +11,12 @@ def test_verified_rotation_keeps_pending_and_receipts(tmp_path):
     path.parent.mkdir()
     raw=json.dumps(dict(content='a'*512))
     with closing(sqlite3.connect(path,isolation_level=None)) as db:
-        db.execute('CREATE TABLE observations(id TEXT PRIMARY KEY,at REAL,state TEXT,detail TEXT)')
-        db.executemany('INSERT INTO observations VALUES(?,?,?,?)',
-            [(s,0,s,raw) for s in ('observed','late','modeled_entry')])
+        db.execute('CREATE TABLE observations(id TEXT PRIMARY KEY,wallet TEXT,at REAL,state TEXT,detail TEXT)')
+        db.execute('CREATE TABLE trades(id TEXT PRIMARY KEY)')
+        db.executemany('INSERT INTO observations VALUES(?,?,?,?,?)',
+            [(s,'wallet',0,s,raw) for s in ('observed','late','modeled_entry')])
         with pytest.raises(ValueError):
-            storage.rotate(tmp_path,'observations',200000,lambda _:dict(verified='bad'))
+            storage.rotate(tmp_path,'observations',800000,lambda _:dict(verified='bad'))
         assert db.execute('SELECT count(*) FROM observations WHERE detail=?',(raw,)).fetchone()[0]==3
         saved={}
         def ack(request):
@@ -23,10 +24,11 @@ def test_verified_rotation_keeps_pending_and_receipts(tmp_path):
             key=hashlib.sha256(data).hexdigest()
             saved[key]=json.loads(data)
             return dict(verified=key,bytes=len(data))
-        assert storage.rotate(tmp_path,'observations',200000,ack)==len(raw)
-        assert storage.rotate(tmp_path,'observations',200000,ack)==0
-        rec=json.loads(db.execute("SELECT detail FROM observations WHERE id='late'").fetchone()[0])
-        assert saved[rec['archive']]['rows'][rec['index']][3]==raw
+        assert storage.rotate(tmp_path,'observations',800000,ack)>len(raw)
+        assert storage.rotate(tmp_path,'observations',800000,ack)==0
+        ref,n=db.execute('SELECT ref,n FROM hermes_batches').fetchone()
+        assert n==1 and db.execute('select n from hermes_totals').fetchone()==(1,)
+        assert saved[ref]['rows'][0][1:]==['late','wallet',0,'late',raw]
         assert db.execute('SELECT count(*) FROM observations WHERE detail=?',(raw,)).fetchone()[0]==2
 
 
@@ -53,7 +55,7 @@ def test_ten_rules_no_future_evidence():
 
 
 def test_locked_database_independent(tmp_path,monkeypatch):
-    def rotate(root,name,now):
+    def rotate(root,name,now,days):
         if name=='observations':
             raise sqlite3.OperationalError('database is locked')
         return 4
@@ -139,3 +141,71 @@ def test_physical_reclaim_and_future_incremental(tmp_path):
     size=path.stat().st_size
     storage.trim(tmp_path)
     assert path.stat().st_size<size
+
+
+def verified(request):
+    raw=zlib.decompress(base64.b64decode(request['body']))
+    return dict(verified=hashlib.sha256(raw).hexdigest(),bytes=len(raw))
+
+
+def test_demo_retention_guards_and_replay(tmp_path):
+    d=tmp_path/'ranked-wallet-copy-v1'
+    d.mkdir()
+    with closing(sqlite3.connect(d/'journal.sqlite3',isolation_level=None)) as j, closing(sqlite3.connect(d/'signals.sqlite3',isolation_level=None)) as db:
+        j.executescript("CREATE TABLE journal_scope(environment);INSERT INTO journal_scope VALUES('live')")
+        db.executescript('''CREATE TABLE signals(id TEXT PRIMARY KEY,at,side,trade,state,mapping);
+            CREATE TABLE buy_attempts(signal_id TEXT PRIMARY KEY);
+            CREATE TABLE submission_failures(signal_id TEXT PRIMARY KEY);
+            INSERT INTO buy_attempts VALUES('attempt');
+            INSERT INTO submission_failures VALUES('failure');''')
+        for k in ('filled','submission_unresolved','observed','submitting','ioc_no_fill','stale'):
+            db.execute("INSERT INTO signals VALUES(?,1,'BUY','{}',?,NULL)",(k,k))
+        for k in ('attempt','failure','mapped','fresh'):
+            db.execute("INSERT INTO signals VALUES(?,?,'BUY','{}','stale',?)",(k,799999 if k=='fresh' else 1,'{}' if k=='mapped' else None))
+        old=sorted(storage.signal_counts(db))
+        with pytest.raises(ValueError,match='demo_required'):
+            storage.rotate(tmp_path,'signals',800000,verified)
+        j.execute("update journal_scope set environment='demo'")
+        def race(request):
+            db.execute("update signals set state='observed' where id='stale'")
+            return verified(request)
+        with pytest.raises(ValueError,match='archive_source_changed'):
+            storage.rotate(tmp_path,'signals',800000,race)
+        assert not db.execute('select * from hermes_batches').fetchall()
+        db.execute("update signals set state='stale' where id='stale'")
+        assert storage.rotate(tmp_path,'signals',800000,verified)
+        assert storage.rotate(tmp_path,'signals',800000,verified)==0
+        assert old==sorted(storage.signal_counts(db))
+        assert db.execute('select count(*) from signals').fetchone()==(9,)
+        assert storage.archived_through(db,'signals')==1
+
+
+def test_sports_archive_excludes_active_games(tmp_path):
+    from opportunity_lab.sports_persistent_passive_worker import open_db
+    f=tmp_path/storage.SPORTS
+    f.parent.mkdir()
+    with closing(open_db(f)) as db:
+        with db:
+            for i in (0,1):
+                db.execute('INSERT INTO games(slug,active) VALUES(?,?)',(str(i),i))
+                db.execute('INSERT INTO observations VALUES(?,?,?,?,?)',(i,str(i),'2020-01-01','test','x'*500))
+                db.execute('INSERT INTO decisions VALUES(?,?)',(i,'decision'))
+        assert storage.sports_history(tmp_path,time.time(),post=verified)
+        assert not storage.sports_history(tmp_path,time.time(),post=verified)
+        assert db.execute('select detail from observations where id=1').fetchone()==('x'*500,)
+        assert db.execute('select count(*) from observations').fetchone()==(2,)
+        assert storage.inventory(tmp_path)['sports']['rows']==1
+
+
+def test_fixed_disk_past_day_80(tmp_path):
+    from opportunity_lab.kalshi_wallet_profitability import Research
+    with closing(Research(tmp_path).db) as db:
+        for day in range(1,121):
+            now=day*86400
+            db.execute('INSERT INTO observations VALUES(?,?,?,?,?)',(str(day),'w',now,'late','x'*600))
+            storage.rotate(tmp_path,'observations',now,verified)
+        assert db.execute('select count(*) from observations').fetchone()==(8,)
+        assert storage.inventory(tmp_path)['observations']['rows']==112
+        assert db.execute('select sum(n) from hermes_totals').fetchone()==(112,)
+        assert storage.rotate(tmp_path,'observations',now,verified,days=2)
+        assert db.execute('select count(*) from observations').fetchone()==(3,)

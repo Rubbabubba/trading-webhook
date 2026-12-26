@@ -6,6 +6,8 @@ from .kalshi_wallet_copy_worker import LEADERBOARD
 
 
 def ensure(db):
+    from .kalshi_research_storage import schema
+    schema(db)
     db.executescript('''CREATE TABLE IF NOT EXISTS wallet_pool(
       wallet TEXT PRIMARY KEY,first_seen REAL,last_seen REAL,rank INTEGER,sources TEXT,
       last_polled REAL DEFAULT 0,active_since REAL DEFAULT 0,cooldown_until REAL DEFAULT 0,state TEXT DEFAULT 'queued');
@@ -60,10 +62,10 @@ def admit(db,now,scores):
     prior=db.execute('SELECT wallets FROM cohort WHERE id=1').fetchone()
     if prior:
         for w in json.loads(prior[0]):
-            first=db.execute('SELECT min(at) FROM observations WHERE wallet=?',(w,)).fetchone()[0] or now
+            first=db.execute('SELECT min(at) FROM (SELECT min(at) at FROM observations WHERE wallet=? UNION ALL SELECT min(first_at) FROM hermes_totals WHERE source=? AND owner=?)',(w,'observations',w)).fetchone()[0] or now
             if db.execute('SELECT count(*) FROM wallet_pool').fetchone()[0]<100:
                 db.execute("INSERT OR IGNORE INTO wallet_pool(wallet,first_seen,last_seen,rank,sources,active_since,state) VALUES(?,?,?,999,'[]',?,'active')",(w,first,now,first))
-    metrics={w:(n,entries) for w,n,entries in db.execute('SELECT p.wallet,(SELECT count(*) FROM observations o WHERE o.wallet=p.wallet),(SELECT count(*) FROM trades t WHERE t.wallet=p.wallet) FROM wallet_pool p')}
+    metrics={w:(n,entries) for w,n,entries in db.execute("SELECT p.wallet,(SELECT count(*) FROM observations o WHERE o.wallet=p.wallet)+(SELECT coalesce(sum(n),0) FROM hermes_totals WHERE source='observations' AND owner=p.wallet),(SELECT count(*) FROM trades t WHERE t.wallet=p.wallet) FROM wallet_pool p")}
     rows=[dict(zip(('wallet','first','seen','rank','sources','polled','since','until','state'),row)) for row in db.execute("SELECT * FROM wallet_pool WHERE state!='archived'")]
     for r in rows:
         w=r['wallet'];s=scores.get(w) or {};n,entries=metrics[w]
@@ -106,7 +108,7 @@ def summary(db,now):
     ensure(db)
     states=dict(db.execute("SELECT state,count(*) FROM wallet_pool WHERE state!='archived' GROUP BY state"))
     return {'policy':POLICY,'policy_hash':HASH,'total_wallets':sum(states.values()),'active_wallets':states.get('active',0),
-        'tested_wallets':db.execute('SELECT count(DISTINCT wallet) FROM observations').fetchone()[0],
+        'tested_wallets':db.execute("SELECT count(*) FROM (SELECT wallet FROM observations UNION SELECT owner FROM hermes_totals WHERE source='observations')").fetchone()[0],
         'scored_wallets':db.execute('SELECT count(*) FROM wallet_pool_scores').fetchone()[0],
         'qualified_wallets':sum(json.loads(raw)['qualified'] for raw, in db.execute("SELECT s.detail FROM wallet_pool_scores s JOIN wallet_pool p ON p.wallet=s.wallet WHERE p.state!='archived'")),
         'archived_wallets':db.execute("SELECT count(*) FROM wallet_pool WHERE state='archived'").fetchone()[0],

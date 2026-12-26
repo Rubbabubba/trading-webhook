@@ -86,7 +86,8 @@ def ledger(root):
                 raise ValueError('settlement_mismatch')
             net=s['revenue']/100-r['basis']
             r.update(net=net,hold=net,end=ts(s['settled_time']))
-        rejected=dict(signals.execute("SELECT state,count(*) FROM signals WHERE side='BUY' AND state!='filled' GROUP BY state"))
+        from .kalshi_research_storage import signal_counts
+        rejected={state:n for side,state,n in signal_counts(signals) if side=='BUY' and state!='filled'}
     return rows,unlinked,rejected
 
 

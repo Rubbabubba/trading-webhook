@@ -57,6 +57,9 @@ class Research:
 
     def observe(self,trade):
         from .kalshi_wallet_monitor import trade_key
+        from .kalshi_research_storage import archived_through
+        if trade['timestamp']<=archived_through(self.db,'observations'):
+            return
         key=trade_key(trade)
         if self.db.execute('SELECT 1 FROM observations WHERE id=?',(key,)).fetchone():return
         now=self.clock()
@@ -229,12 +232,16 @@ class Research:
         offset=(int(self.clock())//30*4)%len(rest) if rest else 0
         featured=[all_scores[w] for w in selected]+(rest[offset:]+rest[:offset])[:8-len(selected)]
         total,resolved=self.db.execute("SELECT count(*),sum(CASE WHEN json_extract(detail,'$.net_cents') IS NOT NULL THEN 1 ELSE 0 END) FROM trades").fetchone()
+        counts=dict(self.db.execute("""SELECT state,sum(n) FROM (
+            SELECT state,count(*) n FROM observations GROUP BY state
+            UNION ALL SELECT state,n FROM hermes_totals WHERE source='observations')
+            GROUP BY state ORDER BY sum(n) DESC,state"""))
         result=dict(schema='wallet_profitability_v1',at=datetime.fromtimestamp(self.clock(),timezone.utc).isoformat(),
             policy_hash=POLICY_HASH,policy=POLICY,mode='prospective_shadow',actual_fills=False,
             state='error' if errors else 'observed',errors=errors or [],scores=featured,
-            selected_wallets=selected if not errors else [],observations=self.db.execute('SELECT count(*) FROM observations').fetchone()[0],
+            selected_wallets=selected if not errors else [],observations=sum(counts.values()),
             modeled_entries=total,resolved=resolved or 0,
-            observation_state_counts_lifetime=dict(self.db.execute('SELECT state,count(*) FROM observations GROUP BY state ORDER BY count(*) DESC,state LIMIT 32').fetchall()))
+            observation_state_counts_lifetime=dict(list(counts.items())[:32]))
         if self.collection:result['collection']=self.collection
         coverage, coverage_resolved = self.db.execute(
             "SELECT count(*),count(json_extract(detail,'$.net_cents')) FROM trades WHERE phase='coverage'").fetchone()
