@@ -181,6 +181,7 @@ class WalletCopy:
         attempts=self.buy_attempts(since);admission=self.entry_admission(since)
         unresolved=sum(r['state']!='terminal' for r in records)
         sells=[r for r in records if r['intent']['action']=='sell']
+        from .kalshi_research_storage import sell_count
         filled_sells=sum(bool(r['filled']) for r in sells)
         positions=len(state['positions'])
         return {'state':'pending_reconciliation' if unresolved else 'reconciled',
@@ -193,7 +194,7 @@ class WalletCopy:
                 'entries_filled':sum(r['intent']['action']=='buy' and bool(r['filled']) for r in records),
                 'exits_filled':filled_sells,
                 'sell_attempts':len(sells),
-                'sell_signals_observed':self.db.execute("SELECT count(*) FROM signals WHERE side='SELL'").fetchone()[0],
+                'sell_signals_observed':sell_count(self.db),
                 'sell_admission':'pending_reconciliation' if unresolved else 'eligible_owned_sells_only',
                 'sell_verification':('awaiting_broker_resolution' if any(r['state']!='terminal' for r in sells) else
                     'broker_fill_verified' if filled_sells else 'eligible_sell_attempt_unfilled' if sells else
@@ -458,6 +459,8 @@ class WalletCopy:
             execution_error = execution_error or error_code(exc)
             owners = {}
         wallets = sorted(set(cohort) | {entry["proxy_wallet"] for entry, _ in owners.values()})
+        from .kalshi_research_storage import archived_through,signal_counts
+        archive_cutoff=archived_through(self.db,'signals') if self.market_base==DEMO else -1
         source_errors = {}
         with ThreadPoolExecutor(max_workers=8) as pool:
             tasks = {wallet: pool.submit(read_trades, wallet, max(self.started, now - SIGNAL_SECONDS), self.read)
@@ -469,7 +472,7 @@ class WalletCopy:
                     source_errors[wallet] = error_code(exc)
                     continue
                 for trade in trades:
-                    if self.started <= trade["timestamp"] <= self.clock() + 5:
+                    if trade["timestamp"]>archive_cutoff and self.started <= trade["timestamp"] <= self.clock() + 5:
                         self.db.execute("INSERT OR IGNORE INTO signals VALUES(?,?,?,?,'observed',NULL)",
                                         (trade_key(trade), trade["timestamp"], trade["side"], json.dumps(trade)))
         self.db.execute("UPDATE signals SET state='stale' WHERE state='observed' AND at<?",
@@ -507,8 +510,7 @@ class WalletCopy:
             "last_submission_failure": dict(json.loads(failure[1]), observed_at=failure[0]) if failure else None,
             "open_positions": None if execution_error == "missing_accounting_evidence" else len(owners),
             "lifecycle":lifecycle,
-            "signals": {f"{side.lower()}:{state}": count for side, state, count in self.db.execute(
-                "SELECT side,state,count(*) FROM signals GROUP BY side,state")},
+            "signals": {f"{side.lower()}:{state}": count for side, state, count in signal_counts(self.db)},
         }
 
 

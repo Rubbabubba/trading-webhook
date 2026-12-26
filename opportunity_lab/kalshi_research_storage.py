@@ -63,46 +63,178 @@ def load(path):
     return json.loads(path.read_bytes()) if path.exists() else {}
 
 
-# Retain every identity, clock and outcome. Only terminal details are replaced
-# after a committed, decompressed readback. Never compact owner or fill rows.
+# Batch identifiers are durable even if a process dies between upload and
+# commit. Every table uses an explicit list of fields and a separate gate.
+RESEARCH='wallet-profitability-v2/research.sqlite3'
 TABLES={
-    'observations':('wallet-profitability-v2/research.sqlite3','detail',
-        "state NOT IN ('observed','modeled_entry','modeled_exit','modeled_coverage_entry')"),
-    'signals':('ranked-wallet-copy-v1/signals.sqlite3','trade',
-        "side='BUY' AND state IN ('demo_entry_limit','stale','unsupported_sports_event','wallet_outside_current_cohort')"),
-    'decisions':('wallet-profitability-v2/research.sqlite3','detail','1=1')}
+ 'observations':(RESEARCH,('id','wallet','at','state','detail'),
+   "state NOT IN ('observed','modeled_entry','modeled_exit','modeled_coverage_entry') "
+   "AND NOT EXISTS (SELECT 1 FROM trades WHERE trades.id=observations.id)"),
+ 'signals':('ranked-wallet-copy-v1/signals.sqlite3',('id','at','side','trade','state','mapping'),
+   "mapping IS NULL AND state IN ('demo_entry_limit','stale','unsupported_sports_event',"
+   "'wallet_outside_current_cohort','daily_filled_entry_limit','no_owned_contract_for_wallet_sell',"
+   "'sports_game_date_mismatch','wallet_market_already_held','outside_five_cent_band',"
+   "'public_response_too_large','sports_market_missing_or_ambiguous','wallet_book_unavailable',"
+   "'wallet_signal_expired','daily_attempt_limit','insufficient_wallet_copy_depth') "
+   "AND NOT EXISTS (SELECT 1 FROM buy_attempts WHERE signal_id=signals.id) "
+   "AND NOT EXISTS (SELECT 1 FROM submission_failures WHERE signal_id=signals.id)"),
+ 'decisions':(RESEARCH,('at','detail'),'1=1')
+}
 
 
-def rotate(root,name,now,post=send):
-    path,column,condition=TABLES[name]
-    if not (root/path).is_file():
+def schema(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS hermes_totals(
+        source TEXT,owner TEXT,state TEXT,n INTEGER,first_at REAL,last_at REAL,
+        PRIMARY KEY(source,owner,state)) WITHOUT ROWID""")
+    db.execute("""CREATE TABLE IF NOT EXISTS hermes_batches(
+        ref TEXT PRIMARY KEY,source TEXT,first_at REAL,last_at REAL,n INTEGER,raw_bytes INTEGER,
+        archived_at REAL) WITHOUT ROWID""")
+
+
+def has_totals(db):
+    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hermes_totals'").fetchone())
+
+
+def sell_count(db):
+    sql="SELECT count(*) FROM signals WHERE side='SELL'"
+    if has_totals(db):
+        sql="SELECT ("+sql+")+(SELECT coalesce(sum(n),0) FROM hermes_totals WHERE source='signals' AND owner='SELL')"
+    return db.execute(sql).fetchone()[0]
+
+
+def signal_counts(db):
+    sql='SELECT side,state,count(*) n FROM signals GROUP BY side,state'
+    if has_totals(db):
+        sql="""SELECT side,state,sum(n) FROM ("""+sql+"""
+             UNION ALL SELECT owner,state,n FROM hermes_totals WHERE source='signals')
+             GROUP BY side,state"""
+    return db.execute(sql).fetchall()
+
+
+def archived_through(db,source):
+    if not has_totals(db):
+        return -1
+    return db.execute('SELECT coalesce(max(last_at),-1) FROM hermes_totals WHERE source=?',(source,)).fetchone()[0]
+
+
+def rotate(root,name,now,post=send,days=7):
+    path,cols,condition=TABLES[name]
+    target=root/path
+    if not target.is_file():
         return 0
-    with closing(sqlite3.connect(root/path,timeout=9)) as db:
-        key='at' if name=='decisions' else 'id'
-        db.execute('CREATE TABLE IF NOT EXISTS hermes_receipts(name TEXT PRIMARY KEY,cursor INTEGER)')
-        cursor=db.execute('SELECT cursor FROM hermes_receipts WHERE name=?',(name,)).fetchone()
-        rows=db.execute(f'SELECT rowid,{key},at,{column} FROM {name} WHERE rowid>? AND at<? AND ({condition}) '
-                        f'AND length({column})>100 ORDER BY rowid LIMIT 400',
-                        (cursor[0] if cursor else 0,now-2*86400)).fetchall()
+    if target.is_symlink() or root.resolve() not in target.resolve().parents:
+        raise ValueError('unexpected_storage_path')
+    if name=='signals':
+        from .kalshi_wallet_matched_demo import read_only
+        with closing(read_only(target.parent/'journal.sqlite3')) as journal:
+            if journal.execute('SELECT environment FROM journal_scope').fetchall()!=[('demo',)]:
+                raise ValueError('demo_required')
+    cutoff=now-max(2,days)*86400
+    with closing(sqlite3.connect(target,timeout=3)) as db:
+        schema(db)
+        fields=','.join(cols)
+        # No offset cursor. Failed or delayed rows stay eligible for the next sweep.
+        query=f'SELECT rowid,{fields} FROM {name} WHERE at<? AND ({condition}) ORDER BY rowid LIMIT 1200'
+        batch=[]
+        amount=0
+        with closing(db.execute(query,(cutoff,))) as cursor:
+            for row in cursor:
+                size=sum(len(x) for x in row if isinstance(x,str))
+                if batch and amount+size>480000:
+                    break
+                amount+=size
+                batch.append(row)
+        if not batch:
+            return 0
+        body=json.dumps(dict(schema='demo_retention_v1',table=name,columns=['rowid',*cols],
+                             rows=batch),separators=(',',':'),allow_nan=False).encode()
+        ref=archive(body,post)
+        # Compare every original field and recheck all exclusions under a
+        # writer transaction. The archive may contain v1 detail references.
+        match=' AND '.join(c+' IS ?' for c in cols)
+        delete=f'DELETE FROM {name} WHERE rowid=? AND {match} AND ({condition})'
+        totals={}
+        times=[]
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            for row in batch:
+                if db.execute(delete,row).rowcount!=1:
+                    raise ValueError('archive_source_changed')
+                values=dict(zip(cols,row[1:]))
+                at=values['at']
+                times.append(at)
+                key=(values.get('wallet',values.get('side','')),values.get('state',''))
+                totals.setdefault(key,[]).append(at)
+            db.executemany("""INSERT INTO hermes_totals VALUES(?,?,?,?,?,?)
+                ON CONFLICT(source,owner,state) DO UPDATE SET n=n+excluded.n,
+                first_at=min(first_at,excluded.first_at),last_at=max(last_at,excluded.last_at)""",
+                [(name,owner,state,len(a),min(a),max(a)) for (owner,state),a in totals.items()])
+            db.execute('INSERT INTO hermes_batches VALUES(?,?,?,?,?,?,?)',
+                       (ref,name,min(times),max(times),len(batch),len(body),now))
+        return len(body)
+
+
+SPORTS='sports-challenger/sports_shadow.sqlite3'
+
+
+def sports_history(root,now,days=7,post=send):
+    """Keep the unique signature and game state even if the feed reopens a game."""
+    target=root/SPORTS
+    if not target.is_file():
+        return 0
+    if target.is_symlink() or root.resolve() not in target.resolve().parents:
+        raise ValueError('unexpected_storage_path')
+    with closing(sqlite3.connect(target,timeout=3)) as db:
+        schema(db)
+        db.execute('CREATE INDEX IF NOT EXISTS hermes_sports_decision ON decisions(observation_id)')
+        query="""SELECT o.id,o.slug,o.at,o.signature,o.detail,d.rowid,d.detail
+            FROM observations o JOIN games g ON g.slug=o.slug
+            JOIN decisions d ON d.observation_id=o.id
+            WHERE g.active=0 AND length(o.detail)>128
+              AND julianday(o.at)<julianday(?,'unixepoch') ORDER BY o.id LIMIT 300"""
+        rows=[]
+        size=0
+        with closing(db.execute(query,(now-max(2,days)*86400,))) as cursor:
+            for row in cursor:
+                n=len(row[4])+len(row[6])
+                if rows and size+n>480000:
+                    break
+                size+=n
+                rows.append(row)
         if not rows:
             return 0
-        batch=[]
-        size=0
-        for r in rows:
-            if batch and size+len(r[3])>520000:
-                break
-            size+=len(r[3])
-            batch.append(r)
-        ref=archive(json.dumps(dict(table=name,rows=batch),separators=(',',':')).encode(),post)
+        body=json.dumps(dict(schema='demo_sports_history_v1',columns=[
+            'id','slug','at','signature','observation','decision_rowid','decision'],rows=rows),
+            separators=(',',':')).encode()
+        ref=archive(body,post)
         with db:
-            for i,(rid,identity,at,original) in enumerate(batch):
+            db.execute('BEGIN IMMEDIATE')
+            for i,(ident,slug,at,signature,detail,rid,decision) in enumerate(rows):
                 pointer=json.dumps(dict(archive=ref,index=i),separators=(',',':'))
-                updated=db.execute(f'UPDATE {name} SET {column}=? WHERE rowid=? AND {key}=? AND at=? '
-                                   f'AND {column}=? AND ({condition})',(pointer,rid,identity,at,original))
-                if updated.rowcount!=1:
+                a=db.execute("""UPDATE observations SET detail=? WHERE id=? AND slug=? AND at=?
+                    AND signature=? AND detail=? AND EXISTS(SELECT 1 FROM games WHERE slug=? AND active=0)""",
+                    (pointer,ident,slug,at,signature,detail,slug))
+                b=db.execute('UPDATE decisions SET detail=? WHERE rowid=? AND observation_id=? AND detail=?',
+                             (pointer,rid,ident,decision))
+                if a.rowcount!=1 or b.rowcount!=1:
                     raise ValueError('archive_source_changed')
-            db.execute('INSERT OR REPLACE INTO hermes_receipts VALUES(?,?)',(name,batch[-1][0]))
-        return size
+            db.execute('INSERT INTO hermes_batches VALUES(?,?,?,?,?,?,?)',
+                       (ref,'sports',rows[0][2],rows[-1][2],len(rows),len(body),now))
+        return len(body)
+
+
+def inventory(root):
+    stats={}
+    for path in (RESEARCH,TABLES['signals'][0],SPORTS):
+        f=root/path
+        if not f.is_file():
+            continue
+        with closing(sqlite3.connect(f.resolve().as_uri()+'?mode=ro',uri=True,timeout=3)) as db:
+            if has_totals(db):
+                for name,n,amount,last in db.execute(
+                        'SELECT source,sum(n),sum(raw_bytes),max(archived_at) FROM hermes_batches GROUP BY source'):
+                    stats[name]=dict(rows=n,bytes=amount,last=last)
+    return stats
 
 
 def growth(samples):
@@ -146,10 +278,6 @@ def compact_research(root):
             raise ValueError('verification_failed')
         if db.execute('PRAGMA auto_vacuum').fetchone()[0]!=2:
             raise ValueError('incremental_unavailable')
-        # Numeric progress hints may change in a rebuild. Recheck eligibility
-        # once. Already archived pointers are shorter than the size filter.
-        if db.execute("SELECT 1 FROM sqlite_master WHERE name='hermes_receipts'").fetchone():
-            db.execute("UPDATE hermes_receipts SET cursor=0 WHERE name in ('decisions','observations')")
     save(root/'hermes-compaction.json',dict(at=time.time(),before=before,after=path.stat().st_size,
          verified_counts=baseline,incremental=True))
 
@@ -161,13 +289,13 @@ def trim(root):
     with closing(sqlite3.connect(path,timeout=2,isolation_level=None)) as db:
         if db.execute('PRAGMA auto_vacuum').fetchone()[0]==2 and db.execute(
                 'PRAGMA freelist_count').fetchone()[0]>1024:
-            db.execute('PRAGMA incremental_vacuum(256)').fetchall()
+            db.execute('PRAGMA incremental_vacuum(512)').fetchall()
 
 
 def reusable(root):
     result={}
-    for name in ('observations','signals'):
-        path=root/TABLES[name][0]
+    for name,file in (('observations',RESEARCH),('signals',TABLES['signals'][0]),('sports',SPORTS)):
+        path=root/file
         if not path.exists():
             continue
         with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True,timeout=2)) as db:
@@ -204,7 +332,7 @@ def space(root,now):
     raw=(sample[0][1]-info.free)*86400/span if span>=1800 else None
     tier=load(root/'hermes-tier.json')
     forecast=0 if info.free<=FLOOR else round((info.free-FLOOR)/rate,2) if rate else None
-    urgent=info.free<256*MB or (forecast is not None and forecast<7)
+    urgent=info.free<1024*MB or (forecast is not None and forecast<30)
     save(path,dict(samples=sample,archived=old.get('archived',0)))
     return dict(free_mib=round(info.free/MB,1),reserve_mib=128,days_to_reserve=forecast,
                 daily_growth_mib=round(rate/MB,2) if rate is not None else None,
@@ -216,7 +344,7 @@ def space(root,now):
                 raw_bytes_archived=old.get('archived',0))
 
 
-def rotate_sources(root,now):
+def rotate_sources(root,now,days=7):
     amount=0
     errors={}
     for name in TABLES:
@@ -224,7 +352,7 @@ def rotate_sources(root,now):
             errors[name]='disk_floor'
             break
         try:
-            amount+=rotate(root,name,now)
+            amount+=rotate(root,name,now,days=days)
         except Exception as exc:
             errors[name]=type(exc).__name__
     return amount,errors
@@ -235,7 +363,16 @@ def maintain(root):
     while True:
         try:
             info=space(root,time.time())
-            amount,errors=rotate_sources(root,time.time())
+            days=7 if info['state']=='normal' else 2
+            amount,errors=rotate_sources(root,time.time(),days)
+            if shutil.disk_usage(root).free>=16*MB:
+                try:
+                    amount+=sports_history(root,time.time(),days)
+                except Exception as exc:
+                    errors['sports']=type(exc).__name__
+            info.update(retention_days=days,retired=inventory(root))
+            if info['headroom_mib']<384 or (info['days_to_reserve'] is not None and info['days_to_reserve']<7):
+                errors['capacity']='reserve_at_risk'
             try:
                 trim(root)
             except sqlite3.Error as exc:
@@ -246,8 +383,6 @@ def maintain(root):
             if (tier.get('error') or tier.get('buffer_bytes',0)>600*MB or
                     time.time()-tier.get('checked',time.time())>900):
                 errors['encrypted_backup']=tier.get('error','stale_or_full')
-            if info['headroom_mib']<32 or (info['days_to_reserve'] is not None and info['days_to_reserve']<1):
-                errors['capacity']='reserve_at_risk'
             prior=load(root/'hermes-storage.json').get('errors_since',{})
             info.update(errors=errors,errors_since={k:prior.get(k,time.time()) for k in errors})
             path=root/'hermes-capacity.json'
@@ -255,7 +390,7 @@ def maintain(root):
             data['archived']+=amount
             save(path,data)
             save(root/'hermes-storage.json',dict(info,at=time.time(),archived_batch=amount))
-            time.sleep((2 if info['state']!='normal' else 6) if amount or info['sqlite_reuse_mib'].get('observations',0)>4 else (12 if errors else 120))
+            time.sleep((1 if info['state']!='normal' else 3) if amount or info['sqlite_reuse_mib'].get('observations',0)>4 else (12 if errors else 120))
         except Exception as exc:
             logging.warning('Kalshi demo archive: %s',type(exc).__name__)
             time.sleep(45)
