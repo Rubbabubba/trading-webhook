@@ -41,7 +41,8 @@ class Capture:
     def __init__(self,root):
         self.root=root
         self.current=None
-        self.refresh()
+        if shutil.disk_usage(root).free>=FLOOR+16*MB:
+            self.refresh()
 
     def refresh(self):
         from .kalshi_continuing_capture import Recorder
@@ -62,6 +63,9 @@ class Capture:
             self.current.fault(code)
 
     def status(self,*args,**kwargs):
+        if not self.current and shutil.disk_usage(self.root).free<FLOOR+16*MB:
+            from .kalshi_continuing_capture import unavailable_status
+            return unavailable_status("demo_reserve")
         self.refresh()
         state=self.current.status(*args,**kwargs)
         save(self.folder/'status.json',dict(state,at=time.time()))
@@ -95,7 +99,7 @@ def collect_old(root):
             temp.replace(target)
         with closing(sqlite3.connect(target,isolation_level=None)) as db:
             trial.join_broker_settlements(root,db)
-            trial.observe_settlement(db)
+            trial.observe_settlement(db,read=trial.public_get,clock=time.time)
             result[source]=dict(pending=db.execute('SELECT count(*) FROM outcomes WHERE detail IS NULL').fetchone()[0],
                  resolved=db.execute('SELECT count(detail) FROM outcomes').fetchone()[0],
                  matched=db.execute("SELECT count(*) FROM pairs WHERE json_extract(detail,'$.state')='matched'").fetchone()[0])
@@ -112,10 +116,10 @@ def seal_one(root):
         if not dbfile.exists() or folder==active(root,kind):
             continue
         if kind in ('control','matched'):
-            from .kalshi_wallet_matched_demo import observe_settlement,join_broker_settlements
+            from .kalshi_wallet_matched_demo import observe_settlement,join_broker_settlements,public_get
             with closing(sqlite3.connect(dbfile,isolation_level=None)) as db:
                 join_broker_settlements(root,db)
-                observe_settlement(db)
+                observe_settlement(db,read=public_get,clock=time.time)
                 if db.execute('SELECT 1 FROM outcomes WHERE detail IS NULL').fetchone():
                     continue
                 parents=[p for p, in db.execute("SELECT json_extract(detail,'$.control.parent') FROM pairs") if p]
