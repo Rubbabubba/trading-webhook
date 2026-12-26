@@ -11,6 +11,7 @@ from .kalshi_research_storage import ENV,save,load,send,space,MB
 from .kalshi_research_windows import active,FILES
 from .kalshi_wallet_matched_demo import read_only,TICKER
 from .kalshi_wallet_monitor import DEMO,public_get
+from .kalshi_forward_research import execution, assess, POLICY
 
 RULES=dict(zip('ABCDEFGHIJ',['Current copied fills','Age <35s','Age <45s','No spreads',
     'Age <35s, no spreads','Age <45s, no spreads','Prior profitable wallet',
@@ -68,6 +69,7 @@ def ledger(root):
                 r=dict(ticker=t,game=parent(t),wallet=alias(trade['proxy_wallet']),at=at,
                        age=age,price=price,side=i['outcome'],basis=price+fee,net=None,
                        hold=None,end=None,copy_delta=price-float(trade['price']))
+                r['entry_cost']=execution(quote,t,i['outcome'],price,fee,at,True)
                 rows.append(r)
                 positions[t]=r
             elif i['action']=='sell':
@@ -75,6 +77,7 @@ def ledger(root):
                 if r['side']!=i['outcome']:
                     raise ValueError('exit_outcome')
                 r.update(end=at,net=price-fee-r['basis'],sold=True)
+                r['exit_cost']=execution(quote,t,i['outcome'],price,fee,at,False)
                 if not quote:
                     unlinked.append(dict(ticker=t,at=at,reason='broker_sale_without_signal_receipt'))
             else:
@@ -125,7 +128,7 @@ def metrics(rows,start,field='net'):
                 forward_net_usd=round(sum(r[field] for r in forward),6))
 
 
-def evaluate(rows,start):
+def evaluate(rows,start,*,screen=None,now=None):
     groups={k:[] for k in RULES}
     wallets=defaultdict(list)
     history=[]
@@ -136,6 +139,8 @@ def evaluate(rows,start):
         history.append(r)
         wallets[r['wallet']].append(r)
     tests={k:dict(metrics(v,start,'hold' if k=='J' else 'net'),name=RULES[k]) for k,v in groups.items()}
+    if screen is not None:
+        screen.update({k:assess(v,start,now,k=='J') for k,v in groups.items()})
     cards={}
     for key,items in wallets.items():
         done=[r for r in items if r['end']]
@@ -247,7 +252,8 @@ def report(root,now):
     rows,unlinked,rejected=ledger(root)
     blocked=missed(root)
     errors=outcomes(root,rows+blocked,now)
-    tests,wallets=evaluate(rows,start)
+    screen={}
+    tests,wallets=evaluate(rows,start,screen=screen,now=now)
     storage=load(root/'hermes-storage.json')
     status=load(root/'ranked-wallet-copy-v1'/'status.json')
     life=status.get('lifecycle') or {}
@@ -275,7 +281,12 @@ def report(root,now):
     selected=load(root/'wallet-profitability-v2'/'status.json')
     if not selected or now-ts(selected['at'])>300:
         faults.append('wallet_research')
+    for item in screen.values():
+        if faults:
+            item['qualified']=False
+            item['reasons'].append('research_health')
     return dict(ENV,kind='status',at=time.time(),version=VERSION,registered=start,
+                forward_policy=POLICY,strategy_screen=screen,
                 tests=tests,wallets=wallets,windows=windows,storage=storage,faults=faults,
                 prior_trials=recovered,unlinked_sales=unlinked[-20:],rejected_counts=rejected,
                 outcome_lookups=dict(errors),blocked_quotes=metrics(blocked,start),
