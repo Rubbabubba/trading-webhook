@@ -149,12 +149,13 @@ def evaluate(rows,start):
 def outcomes(root,rows,now,read=public_get):
     path=root/'hermes-demo-outcomes.json'
     evidence=load(path)
+    sold={r['ticker'] for r in rows if r.get('sold')}
     due=set()
     for r in rows:
         t=r['ticker']
         if r['hold'] is None and (r.get('sold') or r.get('missed')) and not evidence.get(t,{}).get('result'):
             due.add(t)
-    for t in sorted(due,key=lambda t:evidence.get(t,{}).get('checked',0))[:5]:
+    for t in sorted(due,key=lambda t:(t not in sold,evidence.get(t,{}).get('checked',0)))[:12]:
         if not TICKER.fullmatch(t) or evidence.get(t,{}).get('checked',0)>now-600:
             continue
         item=evidence[t]=dict(checked=now)
@@ -222,8 +223,9 @@ def capacity_tests(rows,blocked,start):
                 or any(v['ticker']==r['ticker'] for v in open_rows)):
                 continue
             field='hold' if key=='J' else 'net'
-            if sum(min(0,v[field]) for v in book if v[field] is not None and v['end']
-                   and v['end']<r['at'] and int(v['end']//86400)==day)<=-5:
+            if sum(min(0,v[field]) for v in book if v[field] is not None
+                   for when in [v.get('hold_at') if key=='J' and v.get('sold') else v['end']]
+                   if when and when<r['at'] and int(when//86400)==day)<=-5:
                 continue
             limits[key][day]+=1
             book.append(r)
@@ -253,7 +255,8 @@ def report(root,now):
         abs(float(life.get('realized_net_usd',0))-tests['A']['net_usd'])>.0001 or
         tests['A']['pending']!=status.get('open_positions') or now-ts(status['at'])>180):
         faults.append('demo_ledger')
-    if now-storage.get('at',0)>300 or storage.get('state')=='reserve':
+    if now-storage.get('at',0)>300 or storage.get('state')=='reserve' or any(
+            now-t>180 for t in storage.get('errors_since',{}).values()):
         faults.append('archive_or_reserve')
     windows={}
     for kind in FILES:

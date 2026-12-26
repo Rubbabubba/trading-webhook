@@ -77,7 +77,7 @@ def rotate(root,name,now,post=send):
     path,column,condition=TABLES[name]
     if not (root/path).is_file():
         return 0
-    with closing(sqlite3.connect(root/path,timeout=.4)) as db:
+    with closing(sqlite3.connect(root/path,timeout=9)) as db:
         key='at' if name=='decisions' else 'id'
         db.execute('CREATE TABLE IF NOT EXISTS hermes_receipts(name TEXT PRIMARY KEY,cursor INTEGER)')
         cursor=db.execute('SELECT cursor FROM hermes_receipts WHERE name=?',(name,)).fetchone()
@@ -123,22 +123,34 @@ def space(root,now):
                 raw_bytes_archived=old.get('archived',0))
 
 
+def rotate_sources(root,now):
+    amount=0
+    errors={}
+    for name in TABLES:
+        if shutil.disk_usage(root).free<16*MB:
+            errors[name]='disk_floor'
+            break
+        try:
+            amount+=rotate(root,name,now)
+        except Exception as exc:
+            errors[name]=type(exc).__name__
+    return amount,errors
+
+
 def maintain(root):
     import logging
     while True:
         try:
             info=space(root,time.time())
-            amount=0
-            for name in TABLES:
-                if shutil.disk_usage(root).free<16*MB:
-                    break
-                amount+=rotate(root,name,time.time())
+            amount,errors=rotate_sources(root,time.time())
+            prior=load(root/'hermes-storage.json').get('errors_since',{})
+            info.update(errors=errors,errors_since={k:prior.get(k,time.time()) for k in errors})
             path=root/'hermes-capacity.json'
             data=load(path)
             data['archived']+=amount
             save(path,data)
             save(root/'hermes-storage.json',dict(info,at=time.time(),archived_batch=amount))
-            time.sleep((2 if info['state']!='normal' else 6) if amount else 120)
+            time.sleep((2 if info['state']!='normal' else 6) if amount else (12 if errors else 120))
         except Exception as exc:
             logging.warning('Kalshi demo archive: %s',type(exc).__name__)
             time.sleep(45)

@@ -50,3 +50,22 @@ def test_ten_rules_no_future_evidence():
     assert tests['A']['forward_net_usd']==.2 and cards['a']['games']==21
     assert score.capacity_tests([dict(r,ticker=str(i),end=None,net=None,hold=None)
                                 for i in range(9)],[],0)['A']['entries']==5
+
+
+def test_locked_database_independent(tmp_path,monkeypatch):
+    def rotate(root,name,now):
+        if name=='observations':
+            raise sqlite3.OperationalError('database is locked')
+        return 4
+    monkeypatch.setattr(storage,'rotate',rotate)
+    assert storage.rotate_sources(tmp_path,0)==(8,{'observations':'OperationalError'})
+
+
+def test_recover_old_study(tmp_path,monkeypatch):
+    from opportunity_lab import kalshi_wallet_matched_demo as trial
+    folder=tmp_path/trial.DIRECTORY
+    folder.mkdir()
+    with closing(sqlite3.connect(folder/'quotes.sqlite3')) as db:
+        db.executescript('CREATE TABLE outcomes(ticker TEXT,checked REAL,detail TEXT);CREATE TABLE pairs(detail TEXT);')
+    monkeypatch.setattr(trial,'join_broker_settlements',lambda *args:None)
+    assert windows.collect_old(tmp_path)[trial.DIRECTORY]==dict(pending=0,resolved=0,matched=0)
