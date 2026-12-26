@@ -69,3 +69,20 @@ def test_recover_old_study(tmp_path,monkeypatch):
         db.executescript('CREATE TABLE outcomes(ticker TEXT,checked REAL,detail TEXT);CREATE TABLE pairs(detail TEXT);')
     monkeypatch.setattr(trial,'join_broker_settlements',lambda *args:None)
     assert windows.collect_old(tmp_path)[trial.DIRECTORY]==dict(pending=0,resolved=0,matched=0)
+
+
+def test_archived_failures_cannot_reenter_discovery(tmp_path):
+    from opportunity_lab.kalshi_wallet_profitability import Research
+    from opportunity_lab.kalshi_wallet_pool import discover,admit,summary
+    with closing(Research(tmp_path).db) as db:
+        now=time.time()
+        wallets=['0x'+format(i,'040x') for i in range(105)]
+        db.executemany("INSERT INTO wallet_pool(wallet,first_seen,last_seen,rank,sources) VALUES(?,?,?,1,'[]')",
+                       [(w,now,now) for w in wallets])
+        db.execute("INSERT INTO wallet_pool_discovery VALUES(1,?,?)",(now,'{}'))
+        def read(url,params):
+            return [dict(data=[dict(user_id=wallets[0],rank=1)])]
+        discover(db,read,now)
+        admit(db,now,{w:dict(coverage_gaps=1) for w in wallets[1:]})
+        report=summary(db,now)
+        assert report['total_wallets']==1 and report['archived_wallets']==104
