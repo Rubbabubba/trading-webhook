@@ -16,7 +16,10 @@ def ensure(db):
 def discover(db,read,now):
     ensure(db)
     old=db.execute('SELECT at,detail FROM wallet_pool_discovery WHERE id=1').fetchone()
-    if old and now-old[0]<POLICY['refresh_seconds']:return json.loads(old[1])
+    if old and now-old[0]<POLICY['refresh_seconds']:
+        count=db.execute("SELECT count(*) FROM wallet_pool WHERE state!='archived'").fetchone()[0]
+        if count<=POLICY['maximum_wallets']:
+            return json.loads(old[1])
     from .wallet_pool_audit import begin,changed
     before=begin(db,now)
     found={};errors=[]
@@ -61,7 +64,7 @@ def admit(db,now,scores):
             if db.execute('SELECT count(*) FROM wallet_pool').fetchone()[0]<100:
                 db.execute("INSERT OR IGNORE INTO wallet_pool(wallet,first_seen,last_seen,rank,sources,active_since,state) VALUES(?,?,?,999,'[]',?,'active')",(w,first,now,first))
     metrics={w:(n,entries) for w,n,entries in db.execute('SELECT p.wallet,(SELECT count(*) FROM observations o WHERE o.wallet=p.wallet),(SELECT count(*) FROM trades t WHERE t.wallet=p.wallet) FROM wallet_pool p')}
-    rows=[dict(zip(('wallet','first','seen','rank','sources','polled','since','until','state'),row)) for row in db.execute('SELECT * FROM wallet_pool')]
+    rows=[dict(zip(('wallet','first','seen','rank','sources','polled','since','until','state'),row)) for row in db.execute("SELECT * FROM wallet_pool WHERE state!='archived'")]
     for r in rows:
         w=r['wallet'];s=scores.get(w) or {};n,entries=metrics[w]
         training=s.get('training') or {}
