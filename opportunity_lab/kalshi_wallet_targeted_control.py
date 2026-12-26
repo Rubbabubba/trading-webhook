@@ -154,15 +154,24 @@ def run(root):
     if hashlib.sha256(registration.read_bytes().replace(b'\r\n',b'\n')).hexdigest()!=HASH:
         raise ValueError('registration_changed')
     root = Path(root)
-    directory = capture_directory(root)
+    from .kalshi_research_windows import prepare,advance,parents
+    directory=capture_directory(root)
+    prior=root/directory/'quotes.sqlite3'
+    if directory==SUCCESSOR and prior.exists():
+        with closing(trial.read_only(prior)) as check:
+            if check.execute("SELECT 1 FROM cursors WHERE name='capacity_stop'").fetchone():
+                from .kalshi_research_windows import active
+                directory=active(root,'control').name
     archive = root/directory
     path = archive/'quotes.sqlite3'
     if not path.exists() and shutil.disk_usage(root).free < trial.FREE_FLOOR + trial.MAX_BYTES:
         return
-    previous_parents = frozenset()
-    if directory == SUCCESSOR:
-        with closing(trial.read_only(root / DIRECTORY / 'quotes.sqlite3')) as previous:
-            previous_parents = frozenset(parent for (parent,) in previous.execute(
+    previous_parents = parents(root,'control')
+    for old in (DIRECTORY,SUCCESSOR):
+        if directory==old or not (root/old/'quotes.sqlite3').is_file():
+            continue
+        with closing(trial.read_only(root / old / 'quotes.sqlite3')) as previous:
+            previous_parents.update(parent for (parent,) in previous.execute(
                 "SELECT json_extract(detail,'$.control.parent') FROM pairs "
                 "WHERE json_type(detail,'$.control')='object'"))
     archive.mkdir(exist_ok=True)
@@ -180,6 +189,8 @@ def run(root):
             db.execute('COMMIT')
         admitted = db.execute("SELECT value FROM cursors WHERE name='collection_started_at'").fetchone()
         if db.execute("SELECT 1 FROM cursors WHERE name='capacity_stop'").fetchone():
+            if directory not in (DIRECTORY,SUCCESSOR):
+                advance(root,'control',archive)
             return
         next_tick = 0
         while True:

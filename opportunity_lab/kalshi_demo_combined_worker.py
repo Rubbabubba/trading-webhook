@@ -75,6 +75,11 @@ def run(data_root, cycles=None):
     root = Path(data_root).resolve()
     root.mkdir(parents=True, exist_ok=True)
     if cycles is None:
+        from .kalshi_research_storage import maintain
+        from .kalshi_research_windows import sweep
+        from .kalshi_research_score import supervise
+        for research_task in (maintain,sweep,supervise):
+            threading.Thread(target=research_task,args=(root,),daemon=True).start()
         threading.Thread(target=sports_supervisor, args=(root,), daemon=True).start()
         threading.Thread(target=research_sleeves_supervisor, args=(root,), daemon=True).start()
         threading.Thread(target=wallet_copy_supervisor, args=(root,), daemon=True).start()

@@ -343,9 +343,12 @@ def run_tick(root, db, *, read=public_get, clock=time.time, targeted=False, targ
              previous_parents=frozenset()):
     now = clock()
     archive = Path(root) / DIRECTORY
+    from .kalshi_research_windows import active
+    if not targeted and Path(db.execute('PRAGMA database_list').fetchone()[2]).parent==active(root,'matched'):
+        archive=active(root,'matched')
     if targeted:
         from .kalshi_wallet_targeted_control import DIRECTORY as target_directory, HASH, SUCCESSOR
-        if targeted_directory not in (None, target_directory, SUCCESSOR):
+        if targeted_directory not in (None, target_directory, SUCCESSOR, active(root,'control').name):
             raise ValueError('unregistered_targeted_directory')
         archive = Path(root) / (targeted_directory or target_directory)
     status = dict(schema='wallet_matched_demo_v1', at=now, environment='demo',
@@ -410,11 +413,22 @@ def run(root):
     normalized = registration.read_bytes().replace(b'\r\n', b'\n')
     if hashlib.sha256(normalized).hexdigest() != REGISTRATION_SHA256:
         raise ValueError('wallet_matched_registration_changed')
-    archive = Path(root) / DIRECTORY
-    archive.mkdir(parents=True, exist_ok=True)
+    from .kalshi_research_windows import prepare,advance,parents
+    archive=prepare(root,'matched')
+    previous=parents(root,'matched')
     from .kalshi_process_lock import acquire
     with acquire(archive / 'worker.lock'), closing(open_archive(archive)) as db:
         while True:
             start = time.monotonic()
-            run_tick(root, db)
+            if not db.execute("SELECT 1 FROM cursors WHERE name='submit_quotes'").fetchone():
+                with closing(read_only(Path(root)/'ranked-wallet-copy-v1'/'journal.sqlite3')) as journal:
+                    if journal.execute('SELECT environment FROM journal_scope').fetchone()!=('demo',):
+                        raise ValueError('demo_only')
+                    high=journal.execute('SELECT coalesce(max(rowid),0) FROM submission_quotes').fetchone()[0]
+                db.execute("INSERT INTO cursors VALUES('submit_quotes',?)",(high,))
+            result=run_tick(root,db,previous_parents=previous)
+            if result['state']=='capacity_stop':
+                if shutil.disk_usage(root).free>=FREE_FLOOR:
+                    advance(Path(root),'matched',archive)
+                return
             time.sleep(max(5, 30 - (time.monotonic() - start)))

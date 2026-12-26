@@ -128,11 +128,14 @@ def tick(root, db, *, archive, read=public_get, clock=time.time):
 
 
 def run(root):
-    archive = Path(root) / DIRECTORY
-    archive.mkdir(parents=True, exist_ok=True)
+    from .kalshi_research_windows import prepare,advance
+    archive=prepare(Path(root),'occupancy')
     with (acquire(archive / 'worker.lock'),
           closing(open_archive(archive / 'research.sqlite3', now=time.time())) as db):
         while True:
             start = time.monotonic()
-            tick(root, db, archive=archive)
+            if tick(root,db,archive=archive)['state']=='capacity_stop':
+                if shutil.disk_usage(root).free>=FREE_FLOOR:
+                    advance(Path(root),'occupancy',archive)
+                return
             time.sleep(max(5, CADENCE - (time.monotonic() - start)))
