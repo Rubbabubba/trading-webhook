@@ -55,6 +55,10 @@ def check(client, markets, *, progress=None):
         break
     if progress['offset']>=len(rows):
         progress.update(cursor=page.get('cursor',''),offset=0)
+    return receipt(client,snapshot,quote_verified,fee_verified)
+
+
+def receipt(client,snapshot,quote_verified,fee_verified):
     return {"schema": "kalshi_live_preflight_v1", "environment": "production",
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "account_key_sha256": hashlib.sha256(client.key_id.encode()).hexdigest(),

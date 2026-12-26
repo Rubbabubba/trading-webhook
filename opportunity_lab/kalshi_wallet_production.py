@@ -253,7 +253,7 @@ class ProductionWalletCopy(WalletCopy):
 def run(root,*,once=False):
     """Separate deployment entrypoint. Missing/old strategy grants send no orders."""
     import os,time
-    from .kalshi_live_worker import write_json,ProductionMarkets
+    from .kalshi_live_worker import write_json
     from .kalshi_process_lock import acquire
     root=Path(root)/'wallet-production-v1';root.mkdir(parents=True,exist_ok=True)
     authority=WalletOwnerAuthority(os.environ.get('LIFE_OS_KALSHI_WALLET_GRANT_URL',
@@ -270,9 +270,9 @@ def run(root,*,once=False):
                             if (os.environ.get('KALSHI_LIVE_API_KEY_ID') and os.environ.get('KALSHI_LIVE_PRIVATE_KEY_PATH')
                                     and time.monotonic()-last_preflight>=60):
                                 last_preflight=time.monotonic()
-                                from .kalshi_live_preflight import run as preflight
-                                proof=preflight(os.environ['KALSHI_LIVE_API_KEY_ID'],os.environ['KALSHI_LIVE_PRIVATE_KEY_PATH'],ProductionMarkets(),
-                                    progress_file=root/'preflight-catalog.json')
+                                from .kalshi_wallet_preflight import run as preflight
+                                proof=preflight(os.environ['KALSHI_LIVE_API_KEY_ID'],os.environ['KALSHI_LIVE_PRIVATE_KEY_PATH'],
+                                    progress_file=root/'wallet-preflight-search.json')
                                 write_json(root/'preflight.json',proof);authority.report(proof)
                             result={'state':'awaiting_owner_grant','new_entries':False}
                         else:
