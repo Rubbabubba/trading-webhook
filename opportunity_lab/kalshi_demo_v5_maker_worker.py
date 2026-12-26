@@ -1836,6 +1836,11 @@ def run(data_root, *, cycles=None, wallet_copy_inventory=False):
     state.continuing_capture=None;state.continuing_capture_error=None
     try:
         state.continuing_capture=ContinuingCapture(root/'continuing-capture-v1.sqlite3')
+        if wallet_copy_inventory:
+            from .kalshi_collection_recovery import FrozenCapture
+            from .kalshi_research_windows import Capture
+            if isinstance(state.continuing_capture,FrozenCapture):
+                state.continuing_capture=Capture(root)
         markets.continuing_capture=state.continuing_capture
     except Exception as exc:
         state.continuing_capture_error='capture_init_'+type(exc).__name__

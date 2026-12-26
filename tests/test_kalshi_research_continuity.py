@@ -1,0 +1,52 @@
+import base64,hashlib,json,sqlite3,time,zlib
+from contextlib import closing
+import pytest
+from opportunity_lab import kalshi_research_storage as storage
+from opportunity_lab import kalshi_research_windows as windows
+from opportunity_lab import kalshi_research_score as score
+
+
+def test_verified_rotation_keeps_pending_and_receipts(tmp_path):
+    path=tmp_path/storage.TABLES['observations'][0]
+    path.parent.mkdir()
+    raw=json.dumps(dict(content='a'*512))
+    with closing(sqlite3.connect(path,isolation_level=None)) as db:
+        db.execute('CREATE TABLE observations(id TEXT PRIMARY KEY,at REAL,state TEXT,detail TEXT)')
+        db.executemany('INSERT INTO observations VALUES(?,?,?,?)',
+            [(s,0,s,raw) for s in ('observed','late','modeled_entry')])
+        with pytest.raises(ValueError):
+            storage.rotate(tmp_path,'observations',200000,lambda _:dict(verified='bad'))
+        assert db.execute('SELECT count(*) FROM observations WHERE detail=?',(raw,)).fetchone()[0]==3
+        saved={}
+        def ack(request):
+            data=zlib.decompress(base64.b64decode(request['body']))
+            key=hashlib.sha256(data).hexdigest()
+            saved[key]=json.loads(data)
+            return dict(verified=key,bytes=len(data))
+        assert storage.rotate(tmp_path,'observations',200000,ack)==len(raw)
+        assert storage.rotate(tmp_path,'observations',200000,ack)==0
+        rec=json.loads(db.execute("SELECT detail FROM observations WHERE id='late'").fetchone()[0])
+        assert saved[rec['archive']]['rows'][rec['index']][3]==raw
+        assert db.execute('SELECT count(*) FROM observations WHERE detail=?',(raw,)).fetchone()[0]==2
+
+
+def test_numbered_window_after_durable_stop(tmp_path):
+    folder=windows.prepare(tmp_path,'occupancy')
+    windows.advance(tmp_path,'occupancy',folder)
+    assert windows.prepare(tmp_path,'occupancy')!=folder
+    assert (folder/'sealed.json').exists()
+
+
+def test_ten_rules_no_future_evidence():
+    r=dict(at=30*86400,age=35,game='unique',ticker='KXNBAGAME-26DEC26-TEAM',side='yes',
+           net=.2,hold=-.1,wallet='a',end=31*86400,basis=.5,copy_delta=.01)
+    old=[dict(r,at=i*86400,end=i*86400+200,game=str(i)) for i in range(20)]
+    checks=score.eligible(r,old)
+    assert checks['G'] and checks['H'] and checks['I'] and not checks['B'] and checks['C']
+    assert not score.eligible(r,[dict(v,end=31*86400) for v in old])['G']
+    assert not score.eligible(dict(r,ticker='KXNBASPREAD-AB-C'),old)['F']
+    tests,cards=score.evaluate(old+[r],r['at'])
+    assert len(tests)==10 and tests['J']['forward_net_usd']==-.1
+    assert tests['A']['forward_net_usd']==.2 and cards['a']['games']==21
+    assert score.capacity_tests([dict(r,ticker=str(i),end=None,net=None,hold=None)
+                                for i in range(9)],[],0)['A']['entries']==5
