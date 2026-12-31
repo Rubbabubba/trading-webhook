@@ -42,6 +42,7 @@ def test_no_copy_journal_and_no_backdating(tmp_path):
     db.commit()
     scores.save(tmp_path/'hermes-registration.json',dict(start=900,version=scores.VERSION,rules=scores.RULES))
     first=scores.report(tmp_path,1050)
+    assert first['game_winner_comparison']['forward']['books']['all']['entries']==0
     assert first['quote_feed']['replay_candidates']==1
     assert first['tests']['A']['entries']==0
     for _ in range(2):
@@ -49,8 +50,38 @@ def test_no_copy_journal_and_no_backdating(tmp_path):
         assert packet['tests']['E']['entries']==1
         assert packet['orders_enabled'] is False
         assert packet['quote_feed']['candidates']==1
+        assert packet['game_winner_comparison']['forward']['books']['game_only']['entries']==1
+        assert packet['game_winner_comparison']['forward']['delta_net_usd'] is None
         assert all(s['seen']==1 for s in packet['strategy_screen'].values())
     db.close()
+
+
+def test_demo_market_reads_and_retained_counts():
+    from opportunity_lab.kalshi_wallet_monitor import DEMO
+    from opportunity_lab.kalshi_wallet_copy_worker import WalletCopy
+    from opportunity_lab.kalshi_wallet_matched_demo import DEMO as control
+    assert control==WalletCopy.market_base==DEMO=='https://external-api-read.demo.kalshi.co/trade-api/v2'
+    db=sqlite3.connect(':memory:')
+    db.executescript("""CREATE TABLE signals(side,at,state);
+        INSERT INTO signals VALUES ('BUY',864000,'http_410'),('SELL',864001,'filled'),
+            ('BUY',864002,'filled'),('BUY',863999,'stale');""")
+    days=list(scores.recent_buys(db,864001).values())
+    assert days[-1]=={'http_410':1} and days[-2]=={'stale':1}
+    db.close()
+
+
+def test_winners_separate_slots_and_net_costs():
+    rows=[lab.candidate(quote(i,1000+i)) for i in range(6)]
+    for r in rows[:5]:
+        r.update(ticker=r['ticker'].replace('GAME','SPREAD'),net=-.47,end=1010)
+    rows[-1].update(net=.53,end=1011)
+    report=lab.compare_games(rows,1000,1020)
+    assert report['books']['all']['net_usd']==-2.35
+    assert report['books']['game_only']['stress_1c']==.52
+    assert report['delta_net_usd']==2.88
+    assert not report['orders_enabled']
+    rows[-1]['gap']=True
+    assert lab.compare_games(rows,1000,1020)['delta_net_usd'] is None
 
 
 def test_missing_evidence_does_not_create_entries():

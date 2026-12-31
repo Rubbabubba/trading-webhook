@@ -370,7 +370,8 @@ def run_tick(root, db, *, read=public_get, clock=time.time, targeted=False, targ
                     db.execute('UPDATE controls SET detail=? WHERE slot=?',
                                (json.dumps(quote, sort_keys=True), slot))
                 except Exception as error:
-                    status['capture_error'] = type(error).__name__
+                    from .kalshi_wallet_copy_worker import error_code
+                    status['capture_error'] = error_code(error)
             collect_pairs(root, db, targeted=targeted, previous_parents=previous_parents)
             try:
                 observe_settlement(db, read=read, clock=clock)
@@ -383,6 +384,11 @@ def run_tick(root, db, *, read=public_get, clock=time.time, targeted=False, targ
                 status['decision'] = 'see_group_decisions'
         status['state'] = state
     status['control_quotes'] = db.execute('SELECT count(detail) FROM controls').fetchone()[0]
+    last = db.execute('SELECT detail FROM controls WHERE detail IS NOT NULL ORDER BY slot DESC LIMIT 1').fetchone()
+    if last:
+        q = json.loads(last[0])
+        status['latest_control'] = {k:q.get(k) for k in
+            ('ticker','side','received_at','ready_at','ask_cents','depth','frame_sha256')}
     if targeted:
         status['control_quotes'] = db.execute('SELECT count(detail) FROM attempts').fetchone()[0]
         status['capture_reasons'] = dict(db.execute('SELECT reason,count(*) FROM attempts GROUP BY reason'))

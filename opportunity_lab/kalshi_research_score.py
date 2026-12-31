@@ -79,7 +79,10 @@ def ledger(root):
                 r.update(end=at,net=price-fee-r['basis'],sold=True)
                 r['exit_cost']=execution(quote,t,i['outcome'],price,fee,at,False)
                 if not quote:
-                    unlinked.append(dict(ticker=t,at=at,reason='broker_sale_without_signal_receipt'))
+                    external=(i.get('order_mode')==e.get('origin')=='external_broker_close'
+                              and bool(o.get('order_id')))
+                    unlinked.append(dict(ticker=t,at=at,order_id=o.get('order_id'),
+                        reason='external_broker_close' if external else 'broker_sale_without_signal_receipt'))
             else:
                 raise ValueError('invalid_intent')
         for t,raw in db.execute('SELECT ticker,detail FROM settlements'):
@@ -175,7 +178,8 @@ def outcomes(root,rows,now,read=public_get):
             else:
                 item['state']='awaiting_final'
         except Exception as exc:
-            item['error']=type(exc).__name__
+            from .kalshi_wallet_copy_worker import error_code
+            item['error']=error_code(exc)
     save(path,evidence)
     for r in rows:
         item=evidence.get(r['ticker'],{})
@@ -274,12 +278,36 @@ def report(root,now):
         for item in result['strategy_screen'].values():
             item['qualified']=False
             item['reasons'].append('research_health')
+    for phase in ('forward','replay'):
+        comparison=result['game_winner_comparison'][phase]
+        for book in comparison['books'].values():
+            if faults or book['gaps'] or book['pending']:
+                book['screen']['qualified']=False
+                book['screen']['reasons'].append('research_health_or_incomplete')
+        if faults:
+            comparison['delta_net_usd']=None
     return dict(ENV,kind='status',at=time.time(),version=result['forward_policy']['version'],
                 storage=storage,copy_registered=start,**result,**extra)
 
 
+def recent_buys(db, now):
+    # Retained events, not the lifetime counters. Include quiet UTC days.
+    from datetime import timezone
+    days = {}
+    for offset in range(6, -1, -1):
+        start = (int(now)//86400-offset)*86400
+        day = datetime.fromtimestamp(start,timezone.utc).date().isoformat()
+        days[day] = dict(db.execute(
+            "SELECT state,count(*) FROM signals WHERE side='BUY' AND at>=? AND at<? GROUP BY state",
+            (start,min(start+86400,int(now)+1))))
+    return days
+
+
 def diagnostics(root,start,now,storage,selected):
     rows,unlinked,rejected=ledger(root)
+    from .kalshi_independent import paired_fills
+    with closing(read_only(root/'ranked-wallet-copy-v1'/'signals.sqlite3')) as signals:
+        days=recent_buys(signals,now)
     blocked=missed(root)
     errors=outcomes(root,rows+blocked,now)
     tests,wallets=evaluate(rows,start)
@@ -298,10 +326,11 @@ def diagnostics(root,start,now,storage,selected):
         folder=active(root,kind)
         current=load(folder/'status.json')
         windows[kind]=dict(window=folder.name,**{k:v for k,v in current.items() if k in (
-            'at','state','control_quotes','pairs','capture_reasons','settlements','pending_settlements',
+            'at','state','control_quotes','latest_control','pairs','capture_reasons','settlements','pending_settlements',
             'counts','quotes','latest_quote_at','polls','public_trades','last_error','settlement_error','capture_error')})
         if (now-current.get('at',0)>300 or current.get('state') in ('capacity_stop','blocked',
-            'capacity_insufficient_coverage','reconciliation_hold') or current.get('settlement_error')):
+            'capacity_insufficient_coverage','reconciliation_hold') or current.get('settlement_error')
+            or current.get('capture_error')):
             faults.append(kind)
     recovered=load(root/'hermes-settlements.json')
     if now-recovered.get('at',0)>600:
@@ -309,6 +338,7 @@ def diagnostics(root,start,now,storage,selected):
     if not selected or now-ts(selected['at'])>300:
         faults.append('wallet_research')
     return dict(copy_baseline=tests['A'],wallets=wallets,windows=windows,faults=faults,
+                retained_buy_decisions_utc=days,game_winner_copy_history=paired_fills(rows,start),
                 prior_trials=recovered,unlinked_sales=unlinked[-20:],rejected_counts=rejected,
                 outcome_lookups=dict(errors),blocked_quotes=metrics(blocked,start),
                 separate_slot_simulations=capacity_tests(rows,blocked,start),
