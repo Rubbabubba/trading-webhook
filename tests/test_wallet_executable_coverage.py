@@ -152,3 +152,39 @@ def test_fresh_nhl_entry_uses_scoring_when_demo_is_executable(tmp_path, monkeypa
     assert phase == ('training' if demo_verified else 'coverage')
     assert bool(json.loads(detail)['nhl_demo_evidence']) == demo_verified
     worker.db.close()
+
+def test_demo_condition_lookup_keeps_identity_and_production_path():
+    from opportunity_lab.kalshi_wallet_monitor import DEMO
+    from opportunity_lab.kalshi_wallet_sports import CONDITIONS, SOURCE, discover
+    slug = 'nba-bos-chi-2026-12-30'
+    cid = '0x' + 'a' * 64
+    event = dict(slug=slug, title='Celtics vs. Bulls')
+    source = dict(conditionId=cid, gameStartTime='2026-12-30 21:30:00+00',
+                  sportsMarketType='moneyline', outcomes='["Celtics","Bulls"]',
+                  clobTokenIds='["1","2"]', description='Includes overtime',
+                  question=event['title'], events=[event])
+    trade = dict(event_slug=slug, condition_id=cid, token_id='1', outcome='Celtics')
+    ticker = 'KXNBAGAME-26DEC30BOSCHI'
+    market = dict(ticker=ticker+'-BOS', event_ticker=ticker, market_type='binary',
+                  strike_type='structured', rules_primary='win', rules_secondary='')
+    rows = [source]
+
+    def read(url, params):
+        if url == CONDITIONS:
+            assert params == {'condition_ids': cid}
+            return (rows,)
+        if url == SOURCE:
+            raise ValueError('public_response_too_large')
+        assert url == DEMO + '/markets' and params['event_ticker'] == ticker
+        return ({'markets': [market]},)
+
+    assert discover(trade, DEMO, read)['ticker'] == market['ticker']
+    with pytest.raises(ValueError, match='public_response_too_large'):
+        discover(trade, 'https://example.invalid', read)
+    with pytest.raises(ValueError, match='sports_token_side_mismatch'):
+        discover(dict(trade, token_id='2'), DEMO, read)
+    for rows in ([], [source, source], [dict(source, conditionId='other')],
+                 [dict(source, events=[])], [dict(source, events=[event, event])],
+                 [dict(source, events=[dict(event, slug='other')])]):
+        with pytest.raises(ValueError, match='sports_market_missing_or_ambiguous'):
+            discover(trade, DEMO, read)
