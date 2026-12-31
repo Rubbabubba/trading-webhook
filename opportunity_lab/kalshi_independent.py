@@ -120,6 +120,42 @@ def simulate(rows,start,now):
     return tests,screens
 
 
+WINNERS = ('KXNBAGAME','KXNFLGAME')
+GAME_POLICY = dict(version='game_winner_demo_v1', series=list(WINNERS), limits=LIMITS,
+                   exits='copy',authority='research only', baseline='all eligible')
+
+
+def paired_fills(rows,start):
+    # Diagnostic subset only. A skip never implies an alternate fill.
+    game=[r for r in rows if r['ticker'].split('-')[0] in WINNERS]
+    return dict(all_fills=metrics(rows,start),game_only=metrics(game,start),
+                replacements=False,scope='retrospective Demo ledger subset')
+
+
+def compare_games(rows,start,now):
+    books={'all':[], 'game_only':[]}
+    decisions={k:Counter() for k in books}
+    for r in rows:
+        if not start<=r['at']<=now:
+            continue
+        for key,book in books.items():
+            if key=='game_only' and r['ticker'].split('-')[0] not in WINNERS:
+                decisions[key]['excluded_series']+=1
+                continue
+            reason=block(book,r)
+            decisions[key][reason or 'accepted']+=1
+            if not reason:
+                book.append(r)
+    result={}
+    for key,book in books.items():
+        result[key]=dict(metrics(book,start),decisions=dict(decisions[key]),
+                         gaps=sum(bool(r['gap']) for r in book),screen=assess(book,start,now))
+    complete=all(b['closed'] and not b['pending'] and not b['gaps'] for b in result.values())
+    return dict(books=result,actual_fills=False,orders_enabled=False,start=start,
+                delta_net_usd=round(result['game_only']['net_usd']-result['all']['net_usd'],6)
+                if complete else None)
+
+
 def report(root,registration,now):
     path=root/'independent-registration.json'
     if not path.exists():
@@ -138,8 +174,18 @@ def report(root,registration,now):
             except (TypeError,KeyError,ArithmeticError,IndexError,ValueError):
                 invalid['current' if d['entered_at']>=start else 'prior']+=1
     tests,screen=simulate(rows,start,now)
+    # Keep the original A-J registration immutable across deploys.
+    game_path=root/'game-winner-registration.json'
+    if not game_path.exists():
+        save(game_path,dict(start=now,policy=GAME_POLICY))
+    game=load(game_path)
+    if game['policy']!=GAME_POLICY or not start<=game['start']<=now:
+        raise ValueError('game_registration_changed')
+    comparison=dict(policy=GAME_POLICY,forward=compare_games(rows,game['start'],now),
+                    replay=compare_games([r for r in rows if r['at']<game['start']],start,now))
     replay,replay_screen=simulate([r for r in rows if r['at']<start],registration,now)
     return dict(registered=start,tests=tests,strategy_screen=screen,forward_policy=PROTOCOL,
+                game_winner_comparison=comparison,
                 prior_quote_replay={k:v['entries'] for k,v in replay.items()},
                 prior_decisions={k:v['decisions'] for k,v in replay_screen.items()},
                 quote_feed=dict(rejected=dict(invalid),last_entry=max((r['at'] for r in rows),default=None),

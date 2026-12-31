@@ -215,7 +215,8 @@ def run(root):
             try:
                 quote, reason = sample(frame,used,public_get,time.time,audit)
             except Exception as error:
-                quote, reason = None, type(error).__name__
+                from .kalshi_wallet_copy_worker import error_code
+                quote, reason = None, error_code(error)
             db.execute('INSERT OR IGNORE INTO attempts VALUES(?,?,?)',
                        (client,reason,json.dumps(quote,sort_keys=True) if quote else None))
             try:

@@ -13,7 +13,8 @@ from .kalshi_demo_stream_source import levels
 from .kalshi_factory_fee_probe import fee_basis
 
 ACTIVITY = "https://data-api.polymarket.com/v2/activity"
-DEMO = "https://external-api.demo.kalshi.co/trade-api/v2"
+# Public GETs only. The Demo order client uses its own authenticated host.
+DEMO = "https://external-api-read.demo.kalshi.co/trade-api/v2"
 WALLET = re.compile(r"0x[0-9a-f]{40}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 TICKER = re.compile(r"[A-Z0-9._-]{1,120}")
