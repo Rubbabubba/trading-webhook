@@ -6,6 +6,7 @@ import re
 from zoneinfo import ZoneInfo
 
 SOURCE = "https://gamma-api.polymarket.com/events"
+CONDITIONS = "https://gamma-api.polymarket.com/markets"
 GAME = re.compile(r"(nba|nfl|nhl)-([a-z]{2,3})-([a-z]{2,3})-(\d{4}-\d{2}-\d{2})")
 SUFFIX = {"moneyline": "GAME", "spreads": "SPREAD", "totals": "TOTAL"}
 
@@ -37,10 +38,25 @@ def discover(trade, base, read, *, research_nhl=False):
     if match is None:
         raise ValueError("unsupported_sports_event")
     league, away, home, slug_date = match.groups()
-    events = read(SOURCE, {"slug": slug})[0]
-    event, = [event for event in events if event["slug"] == slug]
-    source, = [market for market in event["markets"]
-               if market["conditionId"] == trade["condition_id"]]
+    from .kalshi_wallet_monitor import DEMO
+    if base == DEMO:
+        # A single game can contain hundreds of props and exceed the read cap.
+        condition = trade["condition_id"]
+        if not re.fullmatch(r"0x[0-9a-f]{64}", str(condition)):
+            raise ValueError("invalid_wallet_trade_identity")
+        markets = read(CONDITIONS, {"condition_ids": condition})[0]
+        if not isinstance(markets, list) or len(markets) != 1 or markets[0].get("conditionId") != condition:
+            raise ValueError("sports_market_missing_or_ambiguous")
+        source = markets[0]
+        events = source.get("events")
+        if not isinstance(events, list) or len(events) != 1 or events[0].get("slug") != slug:
+            raise ValueError("sports_market_missing_or_ambiguous")
+        event = events[0]
+    else:
+        events = read(SOURCE, {"slug": slug})[0]
+        event, = [event for event in events if event["slug"] == slug]
+        source, = [market for market in event["markets"]
+                   if market["conditionId"] == trade["condition_id"]]
     names = event["title"].split(" vs. ")
     if len(names) != 2 or away == home:
         raise ValueError("sports_teams_unverified")
